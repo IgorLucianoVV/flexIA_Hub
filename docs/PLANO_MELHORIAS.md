@@ -44,7 +44,7 @@ depois da implementação. O desenho das soluções está em `ARQUITETURA.md`.
 | Ativação: dependência entre artefatos, previsão de término | ⏳ |
 | Cliente 360: composição e histórico do health score | ✅ |
 | Cliente 360: alertas e documentos pela tela | ✅ |
-| Cliente 360: contatos do cliente, exportação em PDF | ⏳ |
+| Cliente 360: contatos do cliente (GFL-9 — API pronta, aguardando merge), exportação em PDF | ⏳ |
 | Fórum: aviso de resposta, resposta aceita | ✅ |
 | Fórum: reações, markdown, anexos | ⏳ |
 | Assistente: histórico persistido, avaliação das respostas, visão do admin | ✅ |

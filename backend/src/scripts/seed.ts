@@ -30,7 +30,7 @@ async function seed() {
   console.log("Seeding FlexIA Hub...");
 
   await pool.query(
-    `TRUNCATE TABLE client_metrics, client_alerts, client_documents, clickup_task_cache,
+    `TRUNCATE TABLE client_contacts, client_metrics, client_alerts, client_documents, clickup_task_cache,
       client_clickup_mappings, activation_artifacts, activation_phases, activation_projects,
       knowledge_items, clients RESTART IDENTITY CASCADE`
   );
@@ -275,6 +275,21 @@ async function seed() {
     await pool.query(
       `INSERT INTO client_documents (client_id, title, source, category) VALUES ($1,$2,$3,$4)`,
       [clientIds[d.client], d.title, d.source, d.category]
+    );
+  }
+
+  // Contatos fictícios (domínio .invalid e telefones 555 — não são pessoas reais)
+  const contacts = [
+    { client: "Libercard", name: "Marcos Teste", job: "Diretor de Operações", email: "marcos.teste@libercard.invalid", phone: "+55 11 5550-0101", role: "decisor", primary: true },
+    { client: "Libercard", name: "Paula Exemplo", job: "Analista de TI", email: "paula.exemplo@libercard.invalid", phone: "+55 11 5550-0102", role: "tecnico", primary: false },
+    { client: "Unimed Sobral", name: "Helena Modelo", job: "Gerente de Atendimento", email: "helena.modelo@unimed-sobral.invalid", phone: "+55 85 5550-0201", role: "decisor", primary: true },
+    { client: "CREA", name: "Rafael Fictício", job: "Coordenador de Suporte", email: "rafael.ficticio@crea.invalid", phone: "+55 85 5550-0301", role: "operacional", primary: true },
+    { client: "Conviver", name: "Sofia Demonstração", job: "Financeiro", email: "sofia.demo@conviver.invalid", phone: "+55 85 5550-0401", role: "financeiro", primary: true },
+  ];
+  for (const c of contacts) {
+    await pool.query(
+      `INSERT INTO client_contacts (client_id, name, job_title, email, phone, role, is_primary) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [clientIds[c.client], c.name, c.job, c.email, c.phone, c.role, c.primary]
     );
   }
 
