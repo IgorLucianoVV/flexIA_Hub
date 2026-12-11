@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
+import { keys } from "../queries";
 import { useAuth } from "../AuthContext";
 import type { KnowledgeDetail, KnowledgeItem } from "../types";
 import { Badge } from "../components/Badge";
@@ -36,6 +38,13 @@ export function CatalogoItemPage() {
   const [newDependency, setNewDependency] = useState("");
   const [attachmentCount, setAttachmentCount] = useState<number | null>(null);
 
+  const qc = useQueryClient();
+  // Revisar, editar ou ligar itens muda o scorecard mostrado na lista e no painel.
+  const invalidateShared = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: keys.knowledge });
+    void qc.invalidateQueries({ queryKey: keys.dashboard });
+  }, [qc]);
+
   const load = useCallback(() => {
     api
       .getKnowledgeItem(itemId)
@@ -60,6 +69,7 @@ export function CatalogoItemPage() {
     try {
       await action();
       load();
+      invalidateShared();
     } catch (err: any) {
       setError(err.message);
     }
@@ -180,6 +190,7 @@ export function CatalogoItemPage() {
               onSaved={() => {
                 setEditing(false);
                 load();
+                invalidateShared();
               }}
             />
           ) : (

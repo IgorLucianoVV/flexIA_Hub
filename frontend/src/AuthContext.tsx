@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import type { User } from "./types";
 import { api } from "./api";
 import { session } from "./session";
+import { clearServerCache } from "./queryClient";
 
 interface AuthContextValue {
   user: User | null;
@@ -34,10 +35,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // A sessão acabou e não pôde ser renovada (refresh token expirado ou revogado).
-  useEffect(() => session.onExpired(() => setUser(null)), []);
+  useEffect(
+    () =>
+      session.onExpired(() => {
+        void clearServerCache();
+        setUser(null);
+      }),
+    []
+  );
+
 
   const login = useCallback((tokens: { token: string; refreshToken: string }, newUser: User) => {
     session.set(tokens);
+    void clearServerCache();
     setUser(newUser);
   }, []);
 
@@ -46,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Revoga a sessão no servidor; mesmo que a chamada falhe, o navegador esquece os tokens.
     if (refreshToken) api.logout(refreshToken).catch(() => undefined);
     session.clear();
+    void clearServerCache();
     setUser(null);
   }, []);
 

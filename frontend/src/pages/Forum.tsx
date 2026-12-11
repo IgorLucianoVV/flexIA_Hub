@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthContext";
-import type { Client, ForumCategory, ForumThread, KnowledgeItem } from "../types";
+import type { ForumCategory } from "../types";
+import { keys, useClientOptions, useForumCategories, useForumThreadList, useKnowledgeOptions } from "../queries";
 import { ROLE_LABELS } from "../types";
 import { timeAgo } from "../lib/format";
 import { IconPin } from "../components/icons";
@@ -14,44 +16,24 @@ export function ForumPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeCategory = searchParams.get("categoria") ?? "";
 
-  const [categories, setCategories] = useState<ForumCategory[]>([]);
-  const [threads, setThreads] = useState<ForumThread[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const qc = useQueryClient();
   const [showNewThread, setShowNewThread] = useState(false);
   const [q, setQ] = useState("");
-
-  function load() {
-    setLoading(true);
-    Promise.all([
-      api.getForumCategories(),
-      api.getForumThreads({ category: activeCategory || undefined, q: q || undefined, limit: PAGE_SIZE, offset: 0 }),
-    ])
-      .then(([cats, ts]) => {
-        setCategories(cats);
-        setThreads(ts.items);
-        setTotal(ts.total);
-      })
-      .finally(() => setLoading(false));
-  }
-
-  async function loadMore() {
-    setLoadingMore(true);
-    try {
-      const ts = await api.getForumThreads({ category: activeCategory || undefined, q: q || undefined, limit: PAGE_SIZE, offset: threads.length });
-      setThreads((prev) => [...prev, ...ts.items]);
-      setTotal(ts.total);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+  const [debouncedQ, setDebouncedQ] = useState("");
 
   useEffect(() => {
-    const timer = setTimeout(load, q ? 300 : 0);
+    const timer = setTimeout(() => setDebouncedQ(q), q ? 300 : 0);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCategory, q]);
+  }, [q]);
+
+  const categoriesQuery = useForumCategories();
+  const categories = categoriesQuery.data ?? [];
+  const query = useForumThreadList({ category: activeCategory || undefined, q: debouncedQ || undefined }, PAGE_SIZE);
+  const threads = query.data?.pages.flatMap((p) => p.items) ?? [];
+  const total = query.data?.pages[0]?.total ?? 0;
+  const loading = query.isPending || categoriesQuery.isPending;
+  const loadingMore = query.isFetchingNextPage;
+  const loadMore = () => void query.fetchNextPage();
 
   return (
     <div className="p-8 max-w-4xl mx-auto space-y-6">
@@ -103,7 +85,20 @@ export function ForumPage() {
         ))}
       </div>
 
-      {loading ? (
+      {(query.isError && !query.data) || categoriesQuery.isError ? (
+        <p className="text-sm text-rose-600">
+          Não foi possível carregar o fórum: {(query.error ?? categoriesQuery.error)?.message}{" "}
+          <button
+            onClick={() => {
+              void query.refetch();
+              void categoriesQuery.refetch();
+            }}
+            className="underline"
+          >
+            Tentar de novo
+          </button>
+        </p>
+      ) : loading ? (
         <p className="text-sm text-gray-400">Carregando…</p>
       ) : threads.length === 0 ? (
         <p className="text-sm text-gray-400">Nenhum tópico ainda{activeCategory ? " nessa categoria" : ""}.</p>
@@ -157,7 +152,8 @@ export function ForumPage() {
           onClose={() => setShowNewThread(false)}
           onCreated={() => {
             setShowNewThread(false);
-            load();
+            void qc.invalidateQueries({ queryKey: keys.forum });
+            void qc.invalidateQueries({ queryKey: keys.dashboard });
           }}
         />
       )}
@@ -181,15 +177,10 @@ function NewThreadModal({
   const [categoryId, setCategoryId] = useState(defaultCategoryId ?? categories[0]?.id ?? "");
   const [clientId, setClientId] = useState("");
   const [knowledgeItemId, setKnowledgeItemId] = useState("");
-  const [clients, setClients] = useState<Client[]>([]);
-  const [knowledgeItems, setKnowledgeItems] = useState<KnowledgeItem[]>([]);
+  const clients = useClientOptions().data?.items ?? [];
+  const knowledgeItems = useKnowledgeOptions().data?.items ?? [];
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    api.getClients({ limit: 100, sort: "name" }).then((res) => setClients(res.items));
-    api.getKnowledge({ limit: 100 }).then((res) => setKnowledgeItems(res.items));
-  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();

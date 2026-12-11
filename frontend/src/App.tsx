@@ -14,6 +14,8 @@ import { ForgotPasswordPage } from "./pages/ForgotPassword";
 import { ResetPasswordPage } from "./pages/ResetPassword";
 import { AdminPage } from "./pages/Admin";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "./queryClient";
 import { AuthProvider } from "./AuthContext";
 import { RequireAuth } from "./RequireAuth";
 
@@ -31,6 +33,7 @@ function NotFound() {
 function App() {
   return (
     <ErrorBoundary>
+    <QueryClientProvider client={queryClient}>
     <AuthProvider>
       <BrowserRouter>
         <Routes>
@@ -66,6 +69,7 @@ function App() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+    </QueryClientProvider>
     </ErrorBoundary>
   );
 }

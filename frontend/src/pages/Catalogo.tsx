@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import type { KnowledgeItem } from "../types";
+import { keys, useKnowledgeList } from "../queries";
 import { Badge } from "../components/Badge";
 import { ScoreBadge } from "../components/ScoreBadge";
 import { KNOWLEDGE_STATUS_LABELS, KNOWLEDGE_TYPE_LABELS } from "../lib/format";
@@ -14,46 +15,29 @@ export function Catalogo() {
   const [searchParams] = useSearchParams();
   const legacyItemId = searchParams.get("item");
 
-  const [items, setItems] = useState<KnowledgeItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const qc = useQueryClient();
   const [typeFilter, setTypeFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const filters = { type: typeFilter || undefined, status: statusFilter || undefined, q: q || undefined };
-
-  function load() {
-    setLoading(true);
-    api
-      .getKnowledge({ ...filters, limit: Math.max(PAGE_SIZE, Math.min(items.length, 100)), offset: 0 })
-      .then((res) => {
-        setItems(res.items);
-        setTotal(res.total);
-      })
-      .finally(() => setLoading(false));
-  }
-
-  // debounce da busca por texto; filtros recarregam na hora
+  // debounce da busca por texto; filtros valem na hora
   useEffect(() => {
-    const t = setTimeout(load, q ? 300 : 0);
+    const t = setTimeout(() => setDebouncedQ(q), q ? 300 : 0);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [typeFilter, statusFilter, q]);
+  }, [q]);
 
-  async function loadMore() {
-    setLoadingMore(true);
-    try {
-      const res = await api.getKnowledge({ ...filters, limit: PAGE_SIZE, offset: items.length });
-      setItems((prev) => [...prev, ...res.items]);
-      setTotal(res.total);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+  const query = useKnowledgeList(
+    { type: typeFilter || undefined, status: statusFilter || undefined, q: debouncedQ || undefined },
+    PAGE_SIZE
+  );
+  const items = query.data?.pages.flatMap((p) => p.items) ?? [];
+  const total = query.data?.pages[0]?.total ?? 0;
+  const loading = query.isPending;
+  const loadingMore = query.isFetchingNextPage;
+  const loadMore = () => void query.fetchNextPage();
 
   async function handleSync() {
     setSyncing(true);
@@ -62,7 +46,8 @@ export function Catalogo() {
       const result = await api.syncGitlab();
       if (result.synced) {
         setSyncMsg(`Sincronizado: ${result.created} novos, ${result.updated} atualizados de ${result.projectsFound} projetos do GitLab.`);
-        load();
+        void qc.invalidateQueries({ queryKey: keys.knowledge });
+        void qc.invalidateQueries({ queryKey: keys.dashboard });
       } else {
         setSyncMsg(result.reason);
       }
@@ -127,7 +112,12 @@ export function Catalogo() {
         </div>
       </div>
 
-      {loading ? (
+      {query.isError && !query.data ? (
+        <div className="text-sm text-rose-600">
+          Não foi possível carregar o catálogo: {query.error.message}{" "}
+          <button onClick={() => void query.refetch()} className="underline">Tentar de novo</button>
+        </div>
+      ) : loading ? (
         <div className="text-gray-400">Carregando…</div>
       ) : items.length === 0 ? (
         <div className="text-gray-400 text-sm">Nenhum item encontrado.</div>

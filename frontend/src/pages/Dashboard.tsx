@@ -1,24 +1,14 @@
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api";
-import type { DashboardSummary } from "../types";
+import { useDashboard } from "../queries";
 import { HealthPill } from "../components/HealthPill";
 import { ProgressBar } from "../components/ProgressBar";
 import { dueLabel, formatDay } from "../lib/format";
 import { IconAlert } from "../components/icons";
 
 export function Dashboard() {
-  const [data, setData] = useState<DashboardSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error } = useDashboard();
 
-  useEffect(() => {
-    api
-      .getDashboard()
-      .then(setData)
-      .catch((err) => setError(err.message));
-  }, []);
-
-  if (error) return <div className="p-8 text-rose-600 text-sm">Não foi possível carregar a visão geral: {error}</div>;
+  if (error) return <div className="p-8 text-rose-600 text-sm">Não foi possível carregar a visão geral: {error.message}</div>;
   if (!data) return <div className="p-8 text-gray-400">Carregando…</div>;
 
   const { clients, alerts, activation, knowledge, forum } = data;
