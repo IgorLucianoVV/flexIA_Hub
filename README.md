@@ -182,7 +182,7 @@ cd ai-service && python -m pytest         # 20 testes (pytest), banco flexia_hub
 cd frontend   && npm test                 # 21 testes (vitest + Testing Library)
 ```
 
-Backend e serviço de IA testam contra um PostgreSQL de verdade, em bancos próprios criados automaticamente com as mesmas migrações de produção — os dados de desenvolvimento nunca são tocados. O `.gitlab-ci.yml` roda tipagem, lint e os três conjuntos de testes a cada alteração.
+Backend e serviço de IA testam contra um PostgreSQL de verdade, em bancos próprios criados automaticamente com as mesmas migrações de produção — os dados de desenvolvimento nunca são tocados. O CI (`.github/workflows/ci.yml`, GitHub Actions) roda em todo PR e em push na `main`: tipagem e testes do backend, testes do serviço de IA (ambos com `pgvector/pgvector:pg16` como service e `TEST_DATABASE_URL`), e lint, tipagem, testes e build do frontend. Cada job só roda se os arquivos do seu serviço mudaram (o serviço de IA também reage a `backend/migrations/**`); `docker compose build` roda só na `main`. O antigo `.gitlab-ci.yml` foi removido.
 
 O que os testes **não** cobrem: o caminho com `ANTHROPIC_API_KEY` configurada (roteamento e síntese por LLM), as chamadas reais ao ClickUp/GitLab e fluxos de tela de ponta a ponta no navegador (verificados manualmente).
 
