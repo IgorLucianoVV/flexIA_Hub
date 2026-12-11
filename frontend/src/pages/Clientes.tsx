@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthContext";
-import type { Client } from "../types";
+import { keys, useClientList } from "../queries";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { HealthPill } from "../components/HealthPill";
@@ -11,43 +12,26 @@ const PAGE_SIZE = 20;
 
 export function Clientes() {
   const { user } = useAuth();
-  const [clients, setClients] = useState<Client[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const qc = useQueryClient();
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [sort, setSort] = useState<"name" | "health">("health");
   const [showNew, setShowNew] = useState(false);
 
   const canCreate = user?.role === "admin" || user?.role === "analista_ativacao";
 
-  function load() {
-    setLoading(true);
-    api
-      .getClients({ q: q || undefined, sort, limit: PAGE_SIZE, offset: 0 })
-      .then((res) => {
-        setClients(res.items);
-        setTotal(res.total);
-      })
-      .finally(() => setLoading(false));
-  }
-
+  // Debounce da busca por texto; a ordenação vale na hora.
   useEffect(() => {
-    const timer = setTimeout(load, q ? 300 : 0);
+    const timer = setTimeout(() => setDebouncedQ(q), q ? 300 : 0);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, sort]);
+  }, [q]);
 
-  async function loadMore() {
-    setLoadingMore(true);
-    try {
-      const res = await api.getClients({ q: q || undefined, sort, limit: PAGE_SIZE, offset: clients.length });
-      setClients((prev) => [...prev, ...res.items]);
-      setTotal(res.total);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+  const query = useClientList({ q: debouncedQ || undefined, sort }, PAGE_SIZE);
+  const clients = query.data?.pages.flatMap((p) => p.items) ?? [];
+  const total = query.data?.pages[0]?.total ?? 0;
+  const loading = query.isPending;
+  const loadingMore = query.isFetchingNextPage;
+  const loadMore = () => void query.fetchNextPage();
 
   return (
     <div className="p-8 max-w-5xl mx-auto space-y-6">
@@ -88,7 +72,12 @@ export function Clientes() {
         </label>
       </div>
 
-      {loading ? (
+      {query.isError && !query.data ? (
+        <div className="text-sm text-rose-600">
+          Não foi possível carregar os clientes: {query.error.message}{" "}
+          <button onClick={() => void query.refetch()} className="underline">Tentar de novo</button>
+        </div>
+      ) : loading ? (
         <div className="text-gray-400">Carregando…</div>
       ) : clients.length === 0 ? (
         <div className="text-gray-400 text-sm">Nenhum cliente encontrado.</div>
@@ -136,7 +125,9 @@ export function Clientes() {
           onClose={() => setShowNew(false)}
           onCreated={() => {
             setShowNew(false);
-            load();
+            // O painel mostra totais e clientes em risco: também fica desatualizado.
+            void qc.invalidateQueries({ queryKey: keys.clients });
+            void qc.invalidateQueries({ queryKey: keys.dashboard });
           }}
         />
       )}

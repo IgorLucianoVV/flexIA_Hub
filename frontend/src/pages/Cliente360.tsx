@@ -1,4 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { keys } from "../queries";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthContext";
@@ -29,6 +31,13 @@ export function Cliente360Page() {
 
   // Quem cuida da relação com o cliente pode abrir/resolver alertas e anexar documentos.
   const canEdit = !!user && ["admin", "analista_ativacao", "analista_suporte"].includes(user.role);
+
+  const qc = useQueryClient();
+  // Alertas e documentos mudam a saúde do cliente: listas e painel em cache precisam revalidar.
+  function invalidateShared() {
+    void qc.invalidateQueries({ queryKey: keys.clients });
+    void qc.invalidateQueries({ queryKey: keys.dashboard });
+  }
 
   function load(showSpinner = true) {
     if (!id) return;
@@ -69,6 +78,7 @@ export function Cliente360Page() {
       const result = await api.syncClickup();
       setSyncMsg(result.synced ? `${result.tasksSynced} tasks sincronizadas.` : result.reason);
       load(false);
+      invalidateShared();
     } catch (e: any) {
       setSyncMsg(`Erro: ${e.message}`);
     } finally {
@@ -82,6 +92,7 @@ export function Cliente360Page() {
     try {
       await api.resolveClientAlert(id, alertId);
       load(false);
+      invalidateShared();
     } catch (err: any) {
       setError(err.message);
     }
@@ -352,6 +363,7 @@ export function Cliente360Page() {
           onSaved={() => {
             setModal(null);
             load(false);
+            invalidateShared();
           }}
         />
       )}
@@ -362,6 +374,7 @@ export function Cliente360Page() {
           onSaved={() => {
             setModal(null);
             load(false);
+            invalidateShared();
           }}
         />
       )}

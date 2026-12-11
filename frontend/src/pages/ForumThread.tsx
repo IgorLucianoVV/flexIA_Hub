@@ -1,8 +1,10 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthContext";
-import type { ForumReply, ForumThread } from "../types";
+import type { ForumReply } from "../types";
+import { keys, useForumThread } from "../queries";
 import { ROLE_LABELS } from "../types";
 import { formatDateTime as formatDate } from "../lib/format";
 
@@ -10,9 +12,11 @@ export function ForumThreadPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const [thread, setThread] = useState<ForumThread | null>(null);
-  const [replies, setReplies] = useState<ForumReply[]>([]);
-  const [loading, setLoading] = useState(true);
+  const qc = useQueryClient();
+  const threadQuery = useForumThread(id);
+  const thread = threadQuery.data?.thread ?? null;
+  const replies = threadQuery.data?.replies ?? [];
+  const loading = threadQuery.isPending;
   const [replyBody, setReplyBody] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,18 +30,11 @@ export function ForumThreadPage() {
     return !!user && (user.id === authorId || user.role === "admin");
   }
 
+  // Qualquer mudança no tópico invalida o fórum todo (lista, contagens) e o painel (tópicos sem resposta).
   function load() {
-    if (!id) return;
-    setLoading(true);
-    api.getForumThread(id)
-      .then((data) => {
-        setThread(data.thread);
-        setReplies(data.replies);
-      })
-      .finally(() => setLoading(false));
+    void qc.invalidateQueries({ queryKey: keys.forum });
+    void qc.invalidateQueries({ queryKey: keys.dashboard });
   }
-
-  useEffect(load, [id]);
 
   async function handleReply(e: FormEvent) {
     e.preventDefault();
@@ -88,6 +85,8 @@ export function ForumThreadPage() {
     if (!window.confirm("Apagar este tópico e todas as respostas? Essa ação não pode ser desfeita.")) return;
     try {
       await api.deleteForumThread(id);
+      qc.removeQueries({ queryKey: keys.forumThread(id) });
+      load();
       navigate("/forum");
     } catch (err: any) {
       setError(err.message);
@@ -122,6 +121,8 @@ export function ForumThreadPage() {
   }
 
   if (loading) return <div className="p-8 text-gray-400">Carregando…</div>;
+  if (threadQuery.isError && !thread)
+    return <div className="p-8 text-sm text-rose-600">Não foi possível carregar o tópico: {threadQuery.error.message}</div>;
   if (!thread) return <div className="p-8 text-gray-400">Tópico não encontrado.</div>;
 
   return (
