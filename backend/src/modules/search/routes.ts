@@ -40,41 +40,41 @@ searchRouter.get("/", async (req, res) => {
   const [clients, knowledge, projects, threads, documents, tasks] = await Promise.all([
     pool.query(
       `SELECT id, name AS title, segment AS subtitle FROM clients
-        WHERE ${match("name")} OR ${match("COALESCE(segment, '')")}
+        WHERE deleted_at IS NULL AND (${match("name")} OR ${match("COALESCE(segment, '')")})
         ORDER BY ${startsWith("name")} DESC, name LIMIT $3`,
       params
     ),
     pool.query(
       `SELECT id, name AS title, type AS subtitle FROM knowledge_items k
-        WHERE ${match("name")} OR ${match("COALESCE(description, '')")}
-           OR EXISTS (SELECT 1 FROM unnest(k.tags) tg WHERE ${match("tg")})
+        WHERE k.deleted_at IS NULL AND (${match("name")} OR ${match("COALESCE(description, '')")}
+           OR EXISTS (SELECT 1 FROM unnest(k.tags) tg WHERE ${match("tg")}))
         ORDER BY ${startsWith("name")} DESC, name LIMIT $3`,
       params
     ),
     pool.query(
       `SELECT p.id, p.name AS title, c.name AS subtitle
-         FROM activation_projects p JOIN clients c ON c.id = p.client_id
-        WHERE ${match("p.name")} OR ${match("c.name")}
+         FROM activation_projects p JOIN clients c ON c.id = p.client_id AND c.deleted_at IS NULL
+        WHERE p.deleted_at IS NULL AND (${match("p.name")} OR ${match("c.name")})
         ORDER BY ${startsWith("p.name")} DESC, p.name LIMIT $3`,
       params
     ),
     pool.query(
       `SELECT t.id, t.title, cat.name AS subtitle
          FROM forum_threads t JOIN forum_categories cat ON cat.id = t.category_id
-        WHERE ${match("t.title")} OR ${match("t.body")}
+        WHERE t.deleted_at IS NULL AND (${match("t.title")} OR ${match("t.body")})
         ORDER BY ${startsWith("t.title")} DESC, t.created_at DESC LIMIT $3`,
       params
     ),
     pool.query(
       `SELECT d.id, d.title, c.name AS subtitle, d.client_id
-         FROM client_documents d JOIN clients c ON c.id = d.client_id
-        WHERE ${match("d.title")}
+         FROM client_documents d JOIN clients c ON c.id = d.client_id AND c.deleted_at IS NULL
+        WHERE d.deleted_at IS NULL AND ${match("d.title")}
         ORDER BY ${startsWith("d.title")} DESC, d.title LIMIT $3`,
       params
     ),
     pool.query(
       `SELECT t.id, t.name AS title, c.name AS subtitle, t.client_id
-         FROM clickup_task_cache t JOIN clients c ON c.id = t.client_id
+         FROM clickup_task_cache t JOIN clients c ON c.id = t.client_id AND c.deleted_at IS NULL
         WHERE ${match("t.name")}
         ORDER BY ${startsWith("t.name")} DESC, t.name LIMIT $3`,
       params

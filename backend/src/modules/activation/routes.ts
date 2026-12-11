@@ -4,6 +4,7 @@ import { pool, withTransaction } from "../../db";
 import { badRequest, notFound } from "../../lib/errors";
 import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
+import { softDelete, TRASH_ENTITIES } from "../../lib/softDelete";
 import { escapeLike, id, optionalDate, optionalId, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, requireAuth, requireRole } from "../auth/middleware";
 import { recalculateClientHealth } from "../clients/healthScore";
@@ -123,7 +124,7 @@ async function syncProjectProgress(projectId: string) {
        JOIN clients c ON c.id = p.client_id
        LEFT JOIN activation_phases ph ON ph.project_id = p.id
        LEFT JOIN activation_artifacts a ON a.phase_id = ph.id
-      WHERE p.id = $1
+      WHERE p.id = $1 AND p.deleted_at IS NULL
       GROUP BY p.id, c.name`,
     [projectId]
   );
@@ -145,7 +146,7 @@ async function syncProjectProgress(projectId: string) {
 
 async function findProjectOr404(projectId: string) {
   const { rows } = await pool.query(
-    `SELECT p.*, c.name AS client_name FROM activation_projects p JOIN clients c ON c.id = p.client_id WHERE p.id = $1`,
+    `SELECT p.*, c.name AS client_name FROM activation_projects p JOIN clients c ON c.id = p.client_id WHERE p.id = $1 AND p.deleted_at IS NULL`,
     [projectId]
   );
   if (!rows[0]) throw notFound("Projeto não encontrado");
@@ -159,7 +160,7 @@ activationRouter.get("/projects", async (req, res) => {
   const query = req.query as Record<string, string | undefined>;
   const pagination = parsePagination(query);
 
-  const conditions: string[] = [];
+  const conditions: string[] = ["p.deleted_at IS NULL"];
   const params: unknown[] = [];
   if (query.clientId) {
     params.push(query.clientId);
@@ -262,7 +263,7 @@ activationRouter.get("/upcoming", async (req, res) => {
        JOIN activation_phases ph ON ph.id = a.phase_id
        JOIN activation_projects p ON p.id = ph.project_id
        JOIN clients c ON c.id = p.client_id
-      WHERE a.status <> 'concluido' AND a.due_date IS NOT NULL AND a.due_date <= CURRENT_DATE + $1::int
+      WHERE p.deleted_at IS NULL AND a.status <> 'concluido' AND a.due_date IS NOT NULL AND a.due_date <= CURRENT_DATE + $1::int
       ORDER BY a.due_date ASC, a.name
       LIMIT 50`,
     [days]
@@ -298,7 +299,7 @@ activationRouter.post("/templates", requireRole(...PLANNERS), async (req: Authed
 activationRouter.post("/projects", requireRole(...PLANNERS), async (req: AuthedRequest, res) => {
   const body = parse(createProjectSchema, req.body);
 
-  const clientResult = await pool.query(`SELECT name FROM clients WHERE id = $1`, [body.clientId]);
+  const clientResult = await pool.query(`SELECT name FROM clients WHERE id = $1 AND deleted_at IS NULL`, [body.clientId]);
   if (!clientResult.rows[0]) throw badRequest("clientId não corresponde a nenhum cliente");
 
   let template: { id: string; name: string; phases: z.infer<typeof templatePhases> } | null = null;
@@ -389,17 +390,17 @@ activationRouter.patch("/projects/:id", requireRole(...PLANNERS), async (req: Au
   res.json(rows[0]);
 });
 
-// DELETE /api/activation/projects/:id — fases e artefatos somem em cascata
+// DELETE /api/activation/projects/:id — vai para a lixeira (recuperável); fases e artefatos ficam ocultos junto
 activationRouter.delete("/projects/:id", requireRole(...PLANNERS), async (req: AuthedRequest, res) => {
   const projectId = param(req.params.id);
   const project = await findProjectOr404(projectId);
-  await pool.query(`DELETE FROM activation_projects WHERE id = $1`, [projectId]);
+  await softDelete(TRASH_ENTITIES.ativacao, projectId, req.user!.id);
   await publish({
     type: "activation.project.deleted",
     actor: actorOf(req),
     entityType: "activation_project",
     entityId: projectId,
-    summary: `Apagou o projeto de ativação "${project.name}" (${project.client_name})`,
+    summary: `Apagou o projeto de ativação "${project.name}" (${project.client_name}) (recuperável pela lixeira)`,
   });
   await recalculateClientHealth(project.client_id);
   res.status(204).send();
@@ -429,7 +430,8 @@ activationRouter.post("/phases/:phaseId/artifacts", requireRole(...PLANNERS), as
   const phaseId = param(req.params.phaseId);
   const phaseResult = await pool.query(
     `SELECT ph.id, ph.name, ph.project_id, p.name AS project_name
-       FROM activation_phases ph JOIN activation_projects p ON p.id = ph.project_id WHERE ph.id = $1`,
+       FROM activation_phases ph JOIN activation_projects p ON p.id = ph.project_id
+      WHERE ph.id = $1 AND p.deleted_at IS NULL`,
     [phaseId]
   );
   const phase = phaseResult.rows[0];
@@ -457,6 +459,16 @@ activationRouter.post("/phases/:phaseId/artifacts", requireRole(...PLANNERS), as
 activationRouter.patch("/artifacts/:id", requireRole(...EXECUTORS), async (req: AuthedRequest, res) => {
   const artifactId = param(req.params.id);
   const body = parse(updateArtifactSchema, req.body);
+
+  // Artefato de projeto na lixeira = não existe (404).
+  const live = await pool.query(
+    `SELECT 1 FROM activation_artifacts a
+       JOIN activation_phases ph ON ph.id = a.phase_id
+       JOIN activation_projects p ON p.id = ph.project_id
+      WHERE a.id = $1 AND p.deleted_at IS NULL`,
+    [artifactId]
+  );
+  if (!live.rows[0]) throw notFound("Artefato não encontrado");
 
   const columns: Record<string, unknown> = {};
   if (body.status !== undefined) {

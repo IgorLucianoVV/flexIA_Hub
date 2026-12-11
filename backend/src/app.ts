@@ -23,6 +23,7 @@ import { knowledgeRouter } from "./modules/knowledge/routes";
 import { notificationsRouter } from "./modules/notifications/routes";
 import { registerNotificationSubscriber } from "./modules/notifications/subscriber";
 import { searchRouter } from "./modules/search/routes";
+import { trashRouter } from "./modules/trash/routes";
 
 // Assinantes do barramento de eventos de domínio (ver lib/events.ts): auditoria,
 // notificações e reindexação do RAG reagem ao que as rotas publicam.
@@ -104,6 +105,7 @@ app.use("/api/assistant", assistantRouter);
 app.use("/api/notifications", notificationsRouter);
 app.use("/api/search", searchRouter);
 app.use("/api/dashboard", dashboardRouter);
+app.use("/api/admin/trash", trashRouter);
 app.use("/api/admin", adminRouter);
 
 app.use("/api", notFoundHandler);

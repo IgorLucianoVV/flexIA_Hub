@@ -191,6 +191,7 @@ O que os testes **não** cobrem: o caminho com `ANTHROPIC_API_KEY` configurada (
 - **Logs estruturados** (JSON em produção) nos dois serviços, com id de requisição (`X-Request-Id`) que atravessa do backend ao serviço de IA; dados sensíveis são mascarados.
 - **Health checks:** `GET /api/health` (o processo está de pé) e `GET /api/health/ready` (consegue falar com o banco; 503 se não). No serviço de IA, `GET /health` reporta banco e estado do índice.
 - **Auditoria:** toda escrita vira uma linha em `audit_log` (quem, o quê, quando), visível em Administração > Auditoria.
+- **Lixeira (soft delete):** apagar cliente, item do Catálogo, tópico/resposta do fórum, projeto de ativação e documento do cliente é recuperável. Só admin vê e restaura: `GET /api/admin/trash?type=&limit=&offset=` e `POST /api/admin/trash/:type/:id/restore` (`cliente`, `catalogo`, `topico`, `resposta`, `ativacao`, `documento`). Apagados somem de listagens, busca, painel e do índice do Assistente. Detalhes e o que continua com exclusão física: `docs/ADR-001-soft-delete.md`.
 
 ## Estrutura
 

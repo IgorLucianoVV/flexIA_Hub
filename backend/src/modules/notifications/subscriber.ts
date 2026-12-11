@@ -25,7 +25,7 @@ async function handle(event: DomainEvent): Promise<void> {
       const { rows } = await pool.query<{ id: string }>(
         `SELECT author_id AS id FROM forum_threads WHERE id = $1
          UNION
-         SELECT author_id AS id FROM forum_replies WHERE thread_id = $1`,
+         SELECT author_id AS id FROM forum_replies WHERE thread_id = $1 AND deleted_at IS NULL`,
         [threadId]
       );
       await notifyUsers(without(rows.map((r) => r.id), actorId), {

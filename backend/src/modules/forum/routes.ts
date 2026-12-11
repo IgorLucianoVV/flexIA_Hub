@@ -4,6 +4,7 @@ import { pool } from "../../db";
 import { badRequest, forbidden, notFound } from "../../lib/errors";
 import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
+import { softDelete, TRASH_ENTITIES } from "../../lib/softDelete";
 import { escapeLike, id, optionalId, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, AuthUser, requireAuth, requireRole } from "../auth/middleware";
 
@@ -48,17 +49,17 @@ const THREAD_SELECT = `
   SELECT t.*, u.name AS author_name, u.role AS author_role,
          cat.slug AS category_slug, cat.name AS category_name,
          cl.name AS client_name, ki.name AS knowledge_item_name,
-         (SELECT COUNT(*) FROM forum_replies r WHERE r.thread_id = t.id) AS reply_count
+         (SELECT COUNT(*) FROM forum_replies r WHERE r.thread_id = t.id AND r.deleted_at IS NULL) AS reply_count
     FROM forum_threads t
     JOIN users u ON u.id = t.author_id
     JOIN forum_categories cat ON cat.id = t.category_id
-    LEFT JOIN clients cl ON cl.id = t.client_id
-    LEFT JOIN knowledge_items ki ON ki.id = t.knowledge_item_id`;
+    LEFT JOIN clients cl ON cl.id = t.client_id AND cl.deleted_at IS NULL
+    LEFT JOIN knowledge_items ki ON ki.id = t.knowledge_item_id AND ki.deleted_at IS NULL`;
 
 // GET /api/forum/categories
 forumRouter.get("/categories", async (_req, res) => {
   const { rows } = await pool.query(
-    `SELECT c.*, (SELECT COUNT(*) FROM forum_threads t WHERE t.category_id = c.id) AS thread_count
+    `SELECT c.*, (SELECT COUNT(*) FROM forum_threads t WHERE t.category_id = c.id AND t.deleted_at IS NULL) AS thread_count
      FROM forum_categories c ORDER BY c."order" ASC, c.name ASC`
   );
   res.json(rows);
@@ -110,7 +111,7 @@ forumRouter.get("/threads", async (req, res) => {
   const query = req.query as Record<string, string | undefined>;
   const pagination = parsePagination(query);
 
-  const conditions: string[] = [];
+  const conditions: string[] = ["t.deleted_at IS NULL"];
   const params: unknown[] = [];
   if (query.category) {
     params.push(query.category);
@@ -151,7 +152,7 @@ forumRouter.get("/threads", async (req, res) => {
 // GET /api/forum/threads/:id - tópico + respostas
 forumRouter.get("/threads/:id", async (req, res) => {
   const threadId = param(req.params.id);
-  const threadResult = await pool.query(`${THREAD_SELECT} WHERE t.id = $1`, [threadId]);
+  const threadResult = await pool.query(`${THREAD_SELECT} WHERE t.id = $1 AND t.deleted_at IS NULL`, [threadId]);
   const thread = threadResult.rows[0];
   if (!thread) throw notFound("Tópico não encontrado");
 
@@ -159,7 +160,7 @@ forumRouter.get("/threads/:id", async (req, res) => {
     `SELECT r.*, u.name AS author_name, u.role AS author_role
      FROM forum_replies r
      JOIN users u ON u.id = r.author_id
-     WHERE r.thread_id = $1
+     WHERE r.thread_id = $1 AND r.deleted_at IS NULL
      ORDER BY r.created_at ASC`,
     [threadId]
   );
@@ -189,7 +190,7 @@ forumRouter.post("/threads/:id/replies", async (req: AuthedRequest, res) => {
   const threadId = param(req.params.id);
   const body = parse(replySchema, req.body);
 
-  const threadCheck = await pool.query(`SELECT id, title FROM forum_threads WHERE id = $1`, [threadId]);
+  const threadCheck = await pool.query(`SELECT id, title FROM forum_threads WHERE id = $1 AND deleted_at IS NULL`, [threadId]);
   const thread = threadCheck.rows[0];
   if (!thread) throw notFound("Tópico não encontrado");
 
@@ -214,7 +215,7 @@ forumRouter.patch("/threads/:id", async (req: AuthedRequest, res) => {
   const threadId = param(req.params.id);
   const body = parse(updateThreadSchema, req.body);
 
-  const existing = await pool.query(`SELECT author_id FROM forum_threads WHERE id = $1`, [threadId]);
+  const existing = await pool.query(`SELECT author_id FROM forum_threads WHERE id = $1 AND deleted_at IS NULL`, [threadId]);
   if (!existing.rows[0]) throw notFound("Tópico não encontrado");
   if (!isOwnerOrAdmin(req.user, existing.rows[0].author_id)) {
     throw forbidden("Só o autor ou um admin pode editar este tópico");
@@ -222,7 +223,7 @@ forumRouter.patch("/threads/:id", async (req: AuthedRequest, res) => {
 
   const { rows } = await pool.query(
     `UPDATE forum_threads SET title = COALESCE($1, title), body = COALESCE($2, body), updated_at = now()
-     WHERE id = $3 RETURNING *`,
+     WHERE id = $3 AND deleted_at IS NULL RETURNING *`,
     [body.title ?? null, body.body ?? null, threadId]
   );
   await publish({
@@ -238,20 +239,20 @@ forumRouter.patch("/threads/:id", async (req: AuthedRequest, res) => {
 // DELETE /api/forum/threads/:id - apaga um tópico (autor ou admin); respostas somem em cascata
 forumRouter.delete("/threads/:id", async (req: AuthedRequest, res) => {
   const threadId = param(req.params.id);
-  const existing = await pool.query(`SELECT author_id, title FROM forum_threads WHERE id = $1`, [threadId]);
+  const existing = await pool.query(`SELECT author_id, title FROM forum_threads WHERE id = $1 AND deleted_at IS NULL`, [threadId]);
   if (!existing.rows[0]) throw notFound("Tópico não encontrado");
   if (!isOwnerOrAdmin(req.user, existing.rows[0].author_id)) {
     throw forbidden("Só o autor ou um admin pode apagar este tópico");
   }
 
-  await pool.query(`DELETE FROM forum_threads WHERE id = $1`, [threadId]);
+  await softDelete(TRASH_ENTITIES.topico, threadId, req.user!.id);
   await publish({
     type: "forum.thread.deleted",
     actor: actorOf(req),
     entityType: "forum_thread",
     entityId: threadId,
     // O título vai no log porque, depois de apagado, o registro não existe mais para consulta.
-    summary: `Apagou o tópico "${existing.rows[0].title}" (e suas respostas)`,
+    summary: `Apagou o tópico "${existing.rows[0].title}" e suas respostas (recuperável pela lixeira)`,
   });
   res.status(204).send();
 });
@@ -262,7 +263,7 @@ forumRouter.post("/threads/:id/accept", async (req: AuthedRequest, res) => {
   const threadId = param(req.params.id);
   const { replyId } = parse(acceptSchema, req.body);
 
-  const existing = await pool.query(`SELECT author_id, title FROM forum_threads WHERE id = $1`, [threadId]);
+  const existing = await pool.query(`SELECT author_id, title FROM forum_threads WHERE id = $1 AND deleted_at IS NULL`, [threadId]);
   const thread = existing.rows[0];
   if (!thread) throw notFound("Tópico não encontrado");
   if (!isOwnerOrAdmin(req.user, thread.author_id)) {
@@ -271,7 +272,7 @@ forumRouter.post("/threads/:id/accept", async (req: AuthedRequest, res) => {
 
   let replyAuthorId: string | null = null;
   if (replyId) {
-    const reply = await pool.query(`SELECT author_id FROM forum_replies WHERE id = $1 AND thread_id = $2`, [
+    const reply = await pool.query(`SELECT author_id FROM forum_replies WHERE id = $1 AND thread_id = $2 AND deleted_at IS NULL`, [
       replyId,
       threadId,
     ]);
@@ -303,7 +304,7 @@ forumRouter.patch("/threads/:threadId/replies/:replyId", async (req: AuthedReque
   const replyId = param(req.params.replyId);
   const body = parse(replySchema, req.body);
 
-  const existing = await pool.query(`SELECT author_id FROM forum_replies WHERE id = $1 AND thread_id = $2`, [
+  const existing = await pool.query(`SELECT author_id FROM forum_replies WHERE id = $1 AND thread_id = $2 AND deleted_at IS NULL`, [
     replyId,
     threadId,
   ]);
@@ -332,7 +333,7 @@ forumRouter.delete("/threads/:threadId/replies/:replyId", async (req: AuthedRequ
   const threadId = param(req.params.threadId);
   const replyId = param(req.params.replyId);
 
-  const existing = await pool.query(`SELECT author_id FROM forum_replies WHERE id = $1 AND thread_id = $2`, [
+  const existing = await pool.query(`SELECT author_id FROM forum_replies WHERE id = $1 AND thread_id = $2 AND deleted_at IS NULL`, [
     replyId,
     threadId,
   ]);
@@ -341,13 +342,16 @@ forumRouter.delete("/threads/:threadId/replies/:replyId", async (req: AuthedRequ
     throw forbidden("Só o autor ou um admin pode apagar esta resposta");
   }
 
-  await pool.query(`DELETE FROM forum_replies WHERE id = $1`, [replyId]);
+  // A solução marcada some junto com a resposta (como era no DELETE físico, via ON DELETE SET NULL).
+  await softDelete(TRASH_ENTITIES.resposta, replyId, req.user!.id, async (client) => {
+    await client.query(`UPDATE forum_threads SET accepted_reply_id = NULL WHERE id = $1 AND accepted_reply_id = $2`, [threadId, replyId]);
+  });
   await publish({
     type: "forum.reply.deleted",
     actor: actorOf(req),
     entityType: "forum_thread",
     entityId: threadId,
-    summary: "Apagou uma resposta no fórum",
+    summary: "Apagou uma resposta no fórum (recuperável pela lixeira)",
     metadata: { replyId },
   });
   res.status(204).send();

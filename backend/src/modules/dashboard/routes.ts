@@ -22,7 +22,7 @@ dashboardRouter.get("/summary", async (_req, res) => {
         `SELECT COUNT(*)::int AS total,
                 COALESCE(ROUND(AVG(health_score)), 0)::int AS avg_health,
                 COUNT(*) FILTER (WHERE health_score < $1)::int AS at_risk
-           FROM clients WHERE status = 'ativo'`,
+           FROM clients WHERE status = 'ativo' AND deleted_at IS NULL`,
         [AT_RISK_THRESHOLD]
       ),
       // Clientes que mais pedem atenção: menor health score primeiro.
@@ -32,19 +32,20 @@ dashboardRouter.get("/summary", async (_req, res) => {
                 (SELECT h.score FROM client_health_history h
                   WHERE h.client_id = c.id AND h.recorded_on <= CURRENT_DATE - 7
                   ORDER BY h.recorded_on DESC LIMIT 1) AS score_week_ago
-           FROM clients c WHERE c.status = 'ativo'
+           FROM clients c WHERE c.status = 'ativo' AND c.deleted_at IS NULL
           ORDER BY c.health_score ASC NULLS LAST, c.name LIMIT 8`
       ),
       pool.query(
         `SELECT COUNT(*)::int AS open,
                 COUNT(*) FILTER (WHERE severity IN ('alta', 'critica'))::int AS high
-           FROM client_alerts WHERE resolved = false`
+           FROM client_alerts al JOIN clients c ON c.id = al.client_id AND c.deleted_at IS NULL
+          WHERE al.resolved = false`
       ),
       pool.query(
         `SELECT COUNT(*)::int AS total,
                 COUNT(*) FILTER (WHERE status <> 'concluido')::int AS in_progress,
                 COUNT(*) FILTER (WHERE status = 'atrasado' OR (status <> 'concluido' AND target_date < CURRENT_DATE))::int AS overdue
-           FROM activation_projects`
+           FROM activation_projects WHERE deleted_at IS NULL`
       ),
       pool.query(
         `SELECT p.id, p.name, p.status, to_char(p.target_date, 'YYYY-MM-DD') AS target_date, c.name AS client_name,
@@ -55,7 +56,7 @@ dashboardRouter.get("/summary", async (_req, res) => {
            JOIN clients c ON c.id = p.client_id
            LEFT JOIN activation_phases ph ON ph.project_id = p.id
            LEFT JOIN activation_artifacts a ON a.phase_id = ph.id
-          WHERE p.status <> 'concluido'
+          WHERE p.status <> 'concluido' AND p.deleted_at IS NULL
           GROUP BY p.id, c.name
           ORDER BY is_overdue DESC, p.target_date ASC NULLS LAST, p.created_at DESC
           LIMIT 6`
@@ -67,17 +68,17 @@ dashboardRouter.get("/summary", async (_req, res) => {
            JOIN activation_phases ph ON ph.id = a.phase_id
            JOIN activation_projects p ON p.id = ph.project_id
            JOIN clients c ON c.id = p.client_id
-          WHERE a.status <> 'concluido' AND a.due_date IS NOT NULL AND a.due_date <= CURRENT_DATE + 7
+          WHERE p.deleted_at IS NULL AND a.status <> 'concluido' AND a.due_date IS NOT NULL AND a.due_date <= CURRENT_DATE + 7
           ORDER BY a.due_date ASC LIMIT 8`
       ),
       pool.query(
         `SELECT description, owner_team, tags, status, gitlab_web_url, last_synced_at, last_reviewed_at,
-                deprecation_note, replaced_by_id FROM knowledge_items`
+                deprecation_note, replaced_by_id FROM knowledge_items WHERE deleted_at IS NULL`
       ),
       pool.query(
         `SELECT COUNT(*)::int AS threads,
                 COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM forum_replies r WHERE r.thread_id = t.id))::int AS unanswered
-           FROM forum_threads t`
+           FROM forum_threads t WHERE t.deleted_at IS NULL`
       ),
     ]);
 

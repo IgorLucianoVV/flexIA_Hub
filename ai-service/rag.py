@@ -254,7 +254,7 @@ def collect_chunks() -> List[Dict[str, str]]:
     for r in db.fetch_all(
         """SELECT c.id, c.name, c.segment, c.status, c.csm_owner, c.health_score, c.health_breakdown,
                   (SELECT COUNT(*) FROM client_alerts a WHERE a.client_id = c.id AND a.resolved = false) AS open_alerts
-             FROM clients c"""
+             FROM clients c WHERE c.deleted_at IS NULL"""
     ):
         score = r["health_score"]
         if score is None:
@@ -277,16 +277,17 @@ def collect_chunks() -> List[Dict[str, str]]:
         """SELECT k.id, k.type, k.name, k.description, k.tags, k.status, k.owner_team, k.deprecation_note,
                   c.name AS client_name, rb.name AS replaced_by_name,
                   (SELECT string_agg(d.name, ', ' ORDER BY d.name)
-                     FROM knowledge_relations r JOIN knowledge_items d ON d.id = r.to_id
+                     FROM knowledge_relations r JOIN knowledge_items d ON d.id = r.to_id AND d.deleted_at IS NULL
                     WHERE r.from_id = k.id) AS depends_on,
                   (SELECT string_agg(d.name, ', ' ORDER BY d.name)
-                     FROM knowledge_relations r JOIN knowledge_items d ON d.id = r.from_id
+                     FROM knowledge_relations r JOIN knowledge_items d ON d.id = r.from_id AND d.deleted_at IS NULL
                     WHERE r.to_id = k.id) AS dependents,
                   (SELECT string_agg(a.title, '; ' ORDER BY a.position, a.created_at)
                      FROM knowledge_attachments a WHERE a.item_id = k.id) AS attachments
              FROM knowledge_items k
-             LEFT JOIN clients c ON c.id = k.client_id
-             LEFT JOIN knowledge_items rb ON rb.id = k.replaced_by_id"""
+             LEFT JOIN clients c ON c.id = k.client_id AND c.deleted_at IS NULL
+             LEFT JOIN knowledge_items rb ON rb.id = k.replaced_by_id AND rb.deleted_at IS NULL
+            WHERE k.deleted_at IS NULL"""
     ):
         tags = ", ".join(r["tags"] or [])
         content = (
@@ -310,6 +311,7 @@ def collect_chunks() -> List[Dict[str, str]]:
         """SELECT a.id, a.item_id, a.kind, a.title, a.content, a.url, a.file_name, a.extracted_text,
                   k.name AS item_name, k.type AS item_type
              FROM knowledge_attachments a JOIN knowledge_items k ON k.id = a.item_id
+            WHERE k.deleted_at IS NULL
             ORDER BY a.item_id, a.position, a.created_at"""
     ):
         chunks.extend(attachment_chunks(r))
@@ -319,6 +321,7 @@ def collect_chunks() -> List[Dict[str, str]]:
         """SELECT ph.project_id, a.name, a.status, to_char(a.due_date, 'DD/MM/YYYY') AS due,
                   (a.due_date < CURRENT_DATE) AS overdue
              FROM activation_artifacts a JOIN activation_phases ph ON ph.id = a.phase_id
+             JOIN activation_projects pr ON pr.id = ph.project_id AND pr.deleted_at IS NULL
             WHERE a.status <> 'concluido'
             ORDER BY a.due_date ASC NULLS LAST, a.created_at"""
     ):
@@ -333,7 +336,8 @@ def collect_chunks() -> List[Dict[str, str]]:
                     WHERE ph.project_id = p.id) AS total_artifacts,
                   (SELECT COUNT(*) FROM activation_artifacts art JOIN activation_phases ph ON ph.id = art.phase_id
                     WHERE ph.project_id = p.id AND art.status = 'concluido') AS done_artifacts
-             FROM activation_projects p JOIN clients c ON c.id = p.client_id"""
+             FROM activation_projects p JOIN clients c ON c.id = p.client_id AND c.deleted_at IS NULL
+            WHERE p.deleted_at IS NULL"""
     ):
         total = r["total_artifacts"] or 0
         done = r["done_artifacts"] or 0
@@ -356,8 +360,9 @@ def collect_chunks() -> List[Dict[str, str]]:
              FROM forum_threads t
              JOIN forum_categories cat ON cat.id = t.category_id
              JOIN users u ON u.id = t.author_id
-             LEFT JOIN clients cl ON cl.id = t.client_id
-             LEFT JOIN knowledge_items ki ON ki.id = t.knowledge_item_id"""
+             LEFT JOIN clients cl ON cl.id = t.client_id AND cl.deleted_at IS NULL
+             LEFT JOIN knowledge_items ki ON ki.id = t.knowledge_item_id AND ki.deleted_at IS NULL
+            WHERE t.deleted_at IS NULL"""
     ):
         content = f"Tópico do fórum (categoria {r['category_name']}) por {r['author_name']}: '{r['title']}'. {_clean(r['body'])}"
         if r["client_name"]:
@@ -372,7 +377,8 @@ def collect_chunks() -> List[Dict[str, str]]:
                   (t.accepted_reply_id = rep.id) AS accepted
              FROM forum_replies rep
              JOIN users u ON u.id = rep.author_id
-             JOIN forum_threads t ON t.id = rep.thread_id"""
+             JOIN forum_threads t ON t.id = rep.thread_id AND t.deleted_at IS NULL
+            WHERE rep.deleted_at IS NULL"""
     ):
         content = f"Resposta de {r['author_name']} no tópico do fórum '{r['thread_title']}': {_clean(r['body'])}"
         if r["accepted"]:
@@ -381,7 +387,8 @@ def collect_chunks() -> List[Dict[str, str]]:
 
     for r in db.fetch_all(
         """SELECT d.id, d.title, d.source, d.category, c.id AS client_id, c.name AS client_name
-             FROM client_documents d JOIN clients c ON c.id = d.client_id"""
+             FROM client_documents d JOIN clients c ON c.id = d.client_id AND c.deleted_at IS NULL
+            WHERE d.deleted_at IS NULL"""
     ):
         content = (
             f"Documento '{r['title']}' do cliente {r['client_name']}. "
@@ -391,7 +398,7 @@ def collect_chunks() -> List[Dict[str, str]]:
 
     for r in db.fetch_all(
         """SELECT a.id, a.severity, a.message, a.source, c.id AS client_id, c.name AS client_name
-             FROM client_alerts a JOIN clients c ON c.id = a.client_id
+             FROM client_alerts a JOIN clients c ON c.id = a.client_id AND c.deleted_at IS NULL
             WHERE a.resolved = false"""
     ):
         content = (
@@ -402,7 +409,7 @@ def collect_chunks() -> List[Dict[str, str]]:
 
     for r in db.fetch_all(
         """SELECT m.id, m.metric_key, m.value, m.unit, m.period, c.id AS client_id, c.name AS client_name
-             FROM client_metrics m JOIN clients c ON c.id = m.client_id"""
+             FROM client_metrics m JOIN clients c ON c.id = m.client_id AND c.deleted_at IS NULL"""
     ):
         content = (
             f"Métrica do cliente {r['client_name']} no período {r['period']}: "
@@ -415,7 +422,7 @@ def collect_chunks() -> List[Dict[str, str]]:
     for r in db.fetch_all(
         """SELECT t.id, t.name, t.status, t.list_name, t.assignee, to_char(t.due_date, 'DD/MM/YYYY') AS due,
                   (t.due_date < now()) AS past_due, c.id AS client_id, c.name AS client_name
-             FROM clickup_task_cache t JOIN clients c ON c.id = t.client_id"""
+             FROM clickup_task_cache t JOIN clients c ON c.id = t.client_id AND c.deleted_at IS NULL"""
     ):
         content = (
             f"Task do ClickUp do cliente {r['client_name']}: '{r['name']}'. Status: {r['status']}. "

@@ -167,3 +167,53 @@ def test_anexos_do_catalogo_entram_no_indice_e_sao_achados(seed):
     assert hits and hits[0]["source_type"] == "anexo" and "Fluxo principal" in hits[0]["title"]
     hits = rag.search("webhook Zenvia caiu", k=5)
     assert hits and "Runbook" in hits[0]["title"]
+
+
+def _soft_delete(table, row_id):
+    with db.connection() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE {table} SET deleted_at = now() WHERE id = %s", [row_id])
+
+
+def _restore(table, row_id):
+    with db.connection() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE {table} SET deleted_at = NULL WHERE id = %s", [row_id])
+
+
+def _indexed_ids():
+    return {c["source_id"] for c in rag.collect_chunks()}
+
+
+def test_apagado_sai_do_indice_e_volta_ao_restaurar(seed):
+    # Soft delete (ADR-001): o que está na lixeira não pode ser citado pelo Assistente.
+    rag.sync_index()
+    assert {seed["crea"], seed["bot"], seed["project"], seed["thread"], seed["alert"], seed["task"]} <= _indexed_ids()
+
+    for table, key in [("knowledge_items", "bot"), ("forum_threads", "thread"), ("activation_projects", "project")]:
+        _soft_delete(table, seed[key])
+    # cliente apagado esconde também o que depende dele (alerta, tarefa)
+    _soft_delete("clients", seed["crea"])
+
+    ids = _indexed_ids()
+    for key in ["bot", "thread", "project", "crea", "alert", "task"]:
+        assert seed[key] not in ids, key
+    assert seed["pix"] in ids and seed["libercard"] in ids
+
+    # a sincronização incremental remove os chunks já indexados
+    result = rag.sync_index()
+    assert result["removed"] >= 6
+    assert db.fetch_all("SELECT 1 FROM rag_chunks WHERE source_id = ANY(%s)", [[seed["bot"], seed["crea"], seed["thread"]]]) == []
+
+    for table, key in [("knowledge_items", "bot"), ("forum_threads", "thread"), ("activation_projects", "project"), ("clients", "crea")]:
+        _restore(table, seed[key])
+    assert {seed["crea"], seed["bot"], seed["project"], seed["thread"], seed["alert"], seed["task"]} <= _indexed_ids()
+    rag.sync_index()
+    assert db.fetch_all("SELECT 1 FROM rag_chunks WHERE source_id = %s", [seed["bot"]])
+
+
+def test_dependencia_apagada_nao_aparece_no_texto_do_item(seed):
+    _soft_delete("knowledge_items", seed["pix"])
+    bot = next(c for c in rag.collect_chunks() if c["source_id"] == seed["bot"])
+    assert "Integração PIX Libercard" not in bot["content"]
+    _restore("knowledge_items", seed["pix"])
+    bot = next(c for c in rag.collect_chunks() if c["source_id"] == seed["bot"])
+    assert "Depende de: Integração PIX Libercard" in bot["content"]
