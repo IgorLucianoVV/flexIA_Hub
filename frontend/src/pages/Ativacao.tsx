@@ -2,11 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthContext";
-import type { ActivationProject, ActivationTemplate, Client } from "../types";
+import type { ActivationProject, ActivationTemplate, ArtifactDependency, Client, ForecastItem, ProjectForecast } from "../types";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { ProgressBar } from "../components/ProgressBar";
 import { dueLabel, formatDay } from "../lib/format";
+import { ForecastSummary } from "../components/activation/ForecastSummary";
+import { DependencyModal } from "../components/activation/DependencyModal";
+import { slipLabel } from "../lib/schedule";
 import { IconAlert, IconChevronDown } from "../components/icons";
 
 const PAGE_SIZE = 10;
@@ -32,6 +35,8 @@ export function Ativacao() {
   const [q, setQ] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
+  const [editing, setEditing] = useState<{ project: ActivationProject; artifactId: string; edges: ArtifactDependency[] } | null>(null);
   const focusRef = useRef<HTMLDivElement>(null);
 
   const canPlan = user?.role === "admin" || user?.role === "analista_ativacao";
@@ -49,9 +54,32 @@ export function Ativacao() {
       .then((res) => {
         setProjects(res.items);
         setTotal(res.total);
+        loadForecasts(res.items);
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
+  }
+
+  // A previsão é um complemento: se falhar, a lista continua funcionando sem ela.
+  function loadForecasts(list: ActivationProject[]) {
+    for (const p of list) {
+      api
+        .getProjectForecast(p.id)
+        .then((f) => setForecasts((prev) => ({ ...prev, [p.id]: f })))
+        .catch(() => setForecasts((prev) => {
+          const { [p.id]: _gone, ...rest } = prev;
+          return rest;
+        }));
+    }
+  }
+
+  async function openDependencies(project: ActivationProject, artifactId: string) {
+    setError(null);
+    try {
+      setEditing({ project, artifactId, edges: await api.getProjectDependencies(project.id) });
+    } catch (err: any) {
+      setError(err.message);
+    }
   }
 
   useEffect(() => {
@@ -66,6 +94,7 @@ export function Ativacao() {
       const res = await api.getActivationProjects({ ...filters, limit: PAGE_SIZE, offset: projects.length });
       setProjects((prev) => [...prev, ...res.items]);
       setTotal(res.total);
+      loadForecasts(res.items);
     } finally {
       setLoadingMore(false);
     }
@@ -205,6 +234,7 @@ export function Ativacao() {
                     </div>
                     <ProgressBar pct={project.progressPct} />
                   </div>
+                  <ForecastSummary forecast={forecasts[project.id]} />
                 </button>
 
                 {isOpen && (
@@ -220,8 +250,11 @@ export function Ativacao() {
                         </div>
                         <ProgressBar pct={phase.progressPct} size="sm" />
                         <ul className="mt-3 space-y-1.5">
-                          {phase.artifacts.map((art) => (
-                            <li key={art.id} className="flex items-center gap-2.5 text-sm">
+                          {phase.artifacts.map((art) => {
+                            const item: ForecastItem | undefined = forecasts[project.id]?.items.find((i) => i.id === art.id);
+                            const late = art.status !== "concluido" && (item?.slipDays ?? 0) > 0;
+                            return (
+                            <li key={art.id} className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm ${item?.blocked ? "rounded-md bg-amber-50/60 -mx-2 px-2 py-1" : ""}`}>
                               <input
                                 type="checkbox"
                                 checked={art.status === "concluido"}
@@ -231,6 +264,20 @@ export function Ativacao() {
                                 className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                               />
                               <span className={art.status === "concluido" ? "line-through text-gray-400" : "text-gray-700"}>{art.name}</span>
+                              {item?.blocked && (
+                                <span
+                                  className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/30"
+                                  title={`Espera: ${item.blockedBy.map((b) => b.name).join(", ")}`}
+                                >
+                                  bloqueada · espera {item.blockedBy.map((b) => b.name).join(", ")}
+                                </span>
+                              )}
+                              {late && item && (
+                                <span className="text-xs text-rose-700 font-medium">
+                                  <IconAlert className="inline h-3.5 w-3.5 -mt-0.5 mr-1" />
+                                  previsto {formatDay(item.forecastEnd)} ({slipLabel(item.slipDays)})
+                                </span>
+                              )}
                               <span className="ml-auto flex items-center gap-3 text-xs text-gray-400 shrink-0">
                                 {art.due_date && art.status !== "concluido" && (
                                   <span className={art.is_overdue ? "text-rose-700 font-medium" : ""} title={formatDay(art.due_date)}>
@@ -239,9 +286,19 @@ export function Ativacao() {
                                   </span>
                                 )}
                                 {art.responsible && <span>{art.responsible}</span>}
+                                {canPlan && (
+                                  <button
+                                    onClick={() => openDependencies(project, art.id)}
+                                    aria-label={`Editar dependências de "${art.name}"`}
+                                    className="text-indigo-600 font-medium hover:underline"
+                                  >
+                                    Dependências
+                                  </button>
+                                )}
                               </span>
                             </li>
-                          ))}
+                            );
+                          })}
                         </ul>
                       </div>
                     ))}
@@ -271,6 +328,19 @@ export function Ativacao() {
             </button>
           )}
         </div>
+      )}
+
+      {editing && (
+        <DependencyModal
+          project={editing.project}
+          artifactId={editing.artifactId}
+          edges={editing.edges}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            load(false);
+          }}
+        />
       )}
 
       {showNew && (

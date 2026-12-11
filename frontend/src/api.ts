@@ -1,5 +1,7 @@
 import type {
   ActivationProject,
+  ArtifactDependency,
+  ProjectForecast,
   ActivationTemplate,
   AdminUser,
   AppNotification,
@@ -221,6 +223,11 @@ export const api = {
   createPhase: (projectId: string, data: { name: string }) => post<any>(`/activation/projects/${projectId}/phases`, data),
   createArtifact: (phaseId: string, data: { name: string; dueDate?: string; responsible?: string }) =>
     post<any>(`/activation/phases/${phaseId}/artifacts`, data),
+  getProjectForecast: (projectId: string) => request<ProjectForecast>(`/activation/projects/${projectId}/forecast`),
+  getProjectDependencies: (projectId: string) =>
+    request<ArtifactDependency[]>(`/activation/projects/${projectId}/dependencies`),
+  setArtifactDependencies: (artifactId: string, dependsOn: string[]) =>
+    put<{ artifactId: string; dependsOn: string[] }>(`/activation/artifacts/${artifactId}/dependencies`, { dependsOn }),
   updateArtifactStatus: (artifactId: string, status: string) =>
     patch<any>(`/activation/artifacts/${artifactId}`, { status }),
 
