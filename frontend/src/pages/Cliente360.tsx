@@ -8,6 +8,7 @@ import { HealthTrend } from "../components/HealthTrend";
 import { Modal } from "../components/Modal";
 import { ProgressBar } from "../components/ProgressBar";
 import { formatDay } from "../lib/format";
+import { exportClientPdf } from "../lib/clientPdf";
 import { IconAlert } from "../components/icons";
 
 const TASKS_PAGE_SIZE = 20;
@@ -25,6 +26,8 @@ export function Cliente360Page() {
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [modal, setModal] = useState<"alert" | "document" | null>(null);
 
   // Quem cuida da relação com o cliente pode abrir/resolver alertas e anexar documentos.
@@ -76,6 +79,19 @@ export function Cliente360Page() {
     }
   }
 
+  async function handleExport() {
+    if (!data) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      await exportClientPdf(data);
+    } catch {
+      setExportError("Não foi possível gerar o PDF. Tente de novo.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   async function resolveAlert(alertId: string) {
     if (!id) return;
     setError(null);
@@ -109,7 +125,16 @@ export function Cliente360Page() {
             {client.segment ?? "Segmento não informado"} · CSM: {client.csm_owner ?? "—"}
           </p>
         </div>
-        <div className="text-right">
+        <div className="flex items-start gap-4">
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting}
+            className="text-sm font-medium border border-gray-300 rounded-lg px-3 py-1.5 hover:bg-gray-50 disabled:opacity-60"
+          >
+            {exporting ? "Gerando PDF…" : "Exportar PDF"}
+          </button>
+          <div className="text-right">
           <p className="text-xs text-gray-400">Health score</p>
           <p className="text-3xl font-semibold">{client.health_score ?? "—"}</p>
           {client.health_score != null && client.health_score < 70 && (
@@ -117,9 +142,11 @@ export function Cliente360Page() {
               <IconAlert className="h-3.5 w-3.5" /> Cliente em risco
             </p>
           )}
+          </div>
         </div>
       </header>
 
+      {exportError && <p role="alert" className="text-sm text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-4 py-2.5">{exportError}</p>}
       {error && <p className="text-sm text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-4 py-2.5">{error}</p>}
 
       <section className="bg-white rounded-xl border border-gray-200 p-5">
