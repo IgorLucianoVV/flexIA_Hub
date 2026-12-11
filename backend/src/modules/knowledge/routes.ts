@@ -10,6 +10,7 @@ import { syncGitlabCatalog } from "../integrations/gitlab/client";
 import { attachmentsRouter } from "./attachments";
 import { DIALOG_TREE_MAX_NODES, InvalidTreeError, normalizeDialogTree } from "./dialogTree";
 import { computeScorecard } from "./scorecard";
+import { recordUsage, USAGE_COLUMNS } from "./usage";
 
 export const knowledgeRouter = Router();
 knowledgeRouter.use(requireAuth);
@@ -63,7 +64,7 @@ async function findItemOr404(itemId: string) {
   return rows[0];
 }
 
-// GET /api/knowledge?type=&tag=&q=&ownerTeam=&status=&clientId=&limit=&offset=
+// GET /api/knowledge?sort=usage&type=&tag=&q=&ownerTeam=&status=&clientId=&limit=&offset=
 knowledgeRouter.get("/", async (req, res) => {
   const query = req.query as Record<string, string | undefined>;
   const pagination = parsePagination(query);
@@ -90,16 +91,19 @@ knowledgeRouter.get("/", async (req, res) => {
     );
   }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  // sort=usage ordena pelos mais usados nos últimos 30 dias (popularidade); o padrão é o mais recente.
+  const orderBy = query.sort === "usage" ? `usage_30d DESC, k.name ASC` : `k.updated_at DESC, k.name ASC`;
 
   const [items, total] = await Promise.all([
     pool.query(
       `SELECT k.*, c.name AS client_name,
           (SELECT COUNT(*) FROM knowledge_relations r WHERE r.from_id = k.id)::int AS depends_on_count,
           (SELECT COUNT(*) FROM knowledge_relations r WHERE r.to_id = k.id)::int AS dependents_count,
-          (SELECT COUNT(*) FROM knowledge_attachments a WHERE a.item_id = k.id)::int AS attachments_count
+          (SELECT COUNT(*) FROM knowledge_attachments a WHERE a.item_id = k.id)::int AS attachments_count,
+          ${USAGE_COLUMNS}
        FROM knowledge_items k LEFT JOIN clients c ON c.id = k.client_id
        ${where}
-       ORDER BY k.updated_at DESC, k.name ASC
+       ORDER BY ${orderBy}
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, pagination.limit, pagination.offset]
     ),
@@ -155,7 +159,8 @@ knowledgeRouter.post("/dialog-tree/preview", async (req, res) => {
 knowledgeRouter.get("/:id", async (req, res) => {
   const itemId = param(req.params.id);
   const { rows } = await pool.query(
-    `SELECT k.*, c.name AS client_name, rb.name AS replaced_by_name
+    `SELECT k.*, c.name AS client_name, rb.name AS replaced_by_name,
+            ${USAGE_COLUMNS}
        FROM knowledge_items k
        LEFT JOIN clients c ON c.id = k.client_id
        LEFT JOIN knowledge_items rb ON rb.id = k.replaced_by_id
@@ -185,6 +190,7 @@ knowledgeRouter.get("/:id", async (req, res) => {
     pool.query(`SELECT kind, COUNT(*)::int AS count FROM knowledge_attachments WHERE item_id = $1 GROUP BY kind`, [itemId]),
   ]);
 
+  recordUsage([itemId], "view");
   res.json({
     item: withScorecard(rows[0]),
     dependsOn: dependsOn.rows,

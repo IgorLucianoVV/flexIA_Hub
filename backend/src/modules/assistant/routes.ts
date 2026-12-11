@@ -5,6 +5,7 @@ import { HttpError, notFound } from "../../lib/errors";
 import { logger } from "../../lib/logger";
 import { param, parse, text } from "../../lib/validate";
 import { AuthedRequest, requireAuth } from "../auth/middleware";
+import { recordUsage } from "../knowledge/usage";
 import { aiClient, isAiServiceUnreachable } from "./aiClient";
 
 export const assistantRouter = Router();
@@ -75,6 +76,14 @@ assistantRouter.post("/ask", async (req: AuthedRequest, res) => {
       Boolean(data.ai_configured),
       Date.now() - started,
     ]
+  );
+
+  // Itens do catálogo citados na resposta contam como "consulta pelo Assistente" (só contagem agregada).
+  recordUsage(
+    (Array.isArray(data.citations) ? data.citations : [])
+      .filter((c: any) => c?.type === "catalogo" && typeof c.id === "string")
+      .map((c: any) => c.id),
+    "assistant"
   );
 
   res.json({ ...data, interactionId: rows[0].id, created_at: rows[0].created_at });
