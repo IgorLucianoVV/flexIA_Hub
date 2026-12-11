@@ -20,8 +20,8 @@ export function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      const { token, refreshToken, user } = await api.login({ email, password });
-      login({ token, refreshToken }, user);
+      const { token, user } = await api.login({ email, password });
+      login({ token }, user);
       navigate(from, { replace: true });
     } catch (err: any) {
       setError(err.message);

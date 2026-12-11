@@ -50,33 +50,40 @@ function toQueryString(params?: Query): string {
 
 interface SessionResponse {
   token: string;
-  refreshToken: string;
   expiresIn: number;
   user: User;
 }
+
+// Cabeçalhos das rotas que usam o cookie de sessão: X-Token-Mode pede para o servidor não
+// devolver o refresh token no corpo; X-CSRF-Protection é exigido por ele (ADR 0001).
+const COOKIE_HEADERS = { "X-Token-Mode": "cookie", "X-CSRF-Protection": "1" } as const;
 
 // Uma única renovação por vez: se várias requisições recebem 401 juntas, todas esperam a
 // mesma promise em vez de cada uma gastar (e invalidar) o refresh token da outra.
 let refreshing: Promise<boolean> | null = null;
 
-async function refreshSession(): Promise<boolean> {
-  const refreshToken = session.getRefreshToken();
-  if (!refreshToken) return false;
+async function callRefresh(): Promise<boolean> {
+  const res = await fetch(`${BASE}/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+    headers: COOKIE_HEADERS,
+  });
+  if (!res.ok) return false;
+  session.set((await res.json()) as SessionResponse);
+  return true;
+}
+
+/**
+ * Renova o access token usando o cookie. Entre abas, o Web Locks serializa a renovação:
+ * duas abas gastando o mesmo refresh token ao mesmo tempo seriam lidas como reuso (roubo).
+ */
+export async function refreshSession(): Promise<boolean> {
   if (!refreshing) {
-    refreshing = fetch(`${BASE}/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    })
-      .then(async (res) => {
-        if (!res.ok) return false;
-        session.set((await res.json()) as SessionResponse);
-        return true;
-      })
-      .catch(() => false)
-      .finally(() => {
-        refreshing = null;
-      });
+    const run = () => callRefresh().catch(() => false);
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    refreshing = (locks ? locks.request("flexia_hub_refresh", run) : run()).finally(() => {
+      refreshing = null;
+    });
   }
   return refreshing;
 }
@@ -84,6 +91,7 @@ async function refreshSession(): Promise<boolean> {
 async function send(path: string, options?: RequestInit): Promise<Response> {
   const token = session.getAccessToken();
   return fetch(`${BASE}${path}`, {
+    credentials: "include",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -135,9 +143,10 @@ const del = <T = void>(path: string) => request<T>(path, { method: "DELETE" });
 export const api = {
   // Autenticação
   register: (data: { name: string; email: string; password: string; role: string }) =>
-    post<SessionResponse>("/auth/register", data),
-  login: (data: { email: string; password: string }) => post<SessionResponse>("/auth/login", data),
-  logout: (refreshToken: string) => post<void>("/auth/logout", { refreshToken }),
+    request<SessionResponse>("/auth/register", { method: "POST", body: JSON.stringify(data), headers: COOKIE_HEADERS }),
+  login: (data: { email: string; password: string }) =>
+    request<SessionResponse>("/auth/login", { method: "POST", body: JSON.stringify(data), headers: COOKIE_HEADERS }),
+  logout: () => request<void>("/auth/logout", { method: "POST", headers: COOKIE_HEADERS }),
   me: () => request<User>("/auth/me"),
   forgotPassword: (email: string) =>
     post<{ message: string; devModeToken?: string; devModeNote?: string }>("/auth/forgot-password", { email }),

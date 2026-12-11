@@ -1,46 +1,60 @@
 /**
- * Guarda os tokens da sessão no navegador.
+ * Sessão no navegador (ADR 0001, GFL-19/GFL-20).
  *
- *  - access token: curto (1h por padrão), vai no cabeçalho de cada requisição;
- *  - refresh token: longo, serve só para pedir um access token novo e é trocado a cada uso.
+ *  - access token: curto (1h), fica SÓ em memória e vai no cabeçalho de cada requisição.
+ *    Ao recarregar a página ou abrir outra aba, ele é recuperado com uma renovação silenciosa;
+ *  - refresh token: longo, vive em cookie httpOnly gerenciado pelo servidor — o JavaScript
+ *    nunca o lê nem o guarda. Por isso um XSS não consegue roubar a sessão de 30 dias.
  *
- * Ficam em localStorage, o que mantém a pessoa logada entre abas e recarregamentos. O custo
- * conhecido é que um script injetado na página (XSS) conseguiria lê-los; o access token
- * curto e a revogação do refresh token no servidor limitam o estrago.
+ * Entre abas, só circula um aviso sem segredo (logout) pelo evento `storage`.
  */
-const ACCESS_KEY = "flexia_hub_token";
-const REFRESH_KEY = "flexia_hub_refresh_token";
+const LEGACY_KEYS = ["flexia_hub_token", "flexia_hub_refresh_token"];
+const LOGOUT_KEY = "flexia_hub_logout_at";
 
 type Listener = () => void;
 const expiredListeners = new Set<Listener>();
+const loggedOutElsewhereListeners = new Set<Listener>();
 
-function read(key: string): string | null {
+let accessToken: string | null = null;
+
+/** Apaga tokens que versões antigas deixaram em localStorage (a pessoa só precisa entrar de novo). */
+function removeLegacyTokens() {
   try {
-    return localStorage.getItem(key);
+    LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
   } catch {
-    return null; // navegação privada ou armazenamento bloqueado
+    /* armazenamento bloqueado: nada a limpar */
   }
+}
+removeLegacyTokens();
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== LOGOUT_KEY || !event.newValue) return;
+    // Outra aba saiu: o cookie já foi apagado pelo servidor; aqui só esquecemos o access token.
+    accessToken = null;
+    loggedOutElsewhereListeners.forEach((listener) => listener());
+  });
 }
 
 export const session = {
-  getAccessToken: () => read(ACCESS_KEY),
-  getRefreshToken: () => read(REFRESH_KEY),
+  getAccessToken: () => accessToken,
 
-  set(tokens: { token: string; refreshToken?: string }) {
-    try {
-      localStorage.setItem(ACCESS_KEY, tokens.token);
-      if (tokens.refreshToken) localStorage.setItem(REFRESH_KEY, tokens.refreshToken);
-    } catch {
-      /* sem armazenamento: a sessão vale só enquanto a página estiver aberta */
-    }
+  set(tokens: { token: string }) {
+    accessToken = tokens.token;
   },
 
+  /** Esquece a sessão desta aba (não avisa as outras). */
   clear() {
+    accessToken = null;
+  },
+
+  /** Esquece a sessão e avisa as outras abas abertas para saírem também. */
+  broadcastLogout() {
+    accessToken = null;
     try {
-      localStorage.removeItem(ACCESS_KEY);
-      localStorage.removeItem(REFRESH_KEY);
+      localStorage.setItem(LOGOUT_KEY, String(Date.now()));
     } catch {
-      /* nada a limpar */
+      /* sem armazenamento: as outras abas descobrem na próxima renovação */
     }
   },
 
@@ -52,5 +66,11 @@ export const session = {
   onExpired(listener: Listener): () => void {
     expiredListeners.add(listener);
     return () => expiredListeners.delete(listener);
+  },
+
+  /** Outra aba fez logout. */
+  onLoggedOutElsewhere(listener: Listener): () => void {
+    loggedOutElsewhereListeners.add(listener);
+    return () => loggedOutElsewhereListeners.delete(listener);
   },
 };

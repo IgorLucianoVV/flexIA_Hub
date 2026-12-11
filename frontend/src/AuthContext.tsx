@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { User } from "./types";
-import { api } from "./api";
+import { api, refreshSession } from "./api";
 import { session } from "./session";
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
-  login: (tokens: { token: string; refreshToken: string }, user: User) => void;
+  login: (tokens: { token: string }, user: User) => void;
   logout: () => void;
 }
 
@@ -16,36 +16,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Ao abrir o app: se há sessão guardada, confirma com o servidor quem é o usuário
-  // (o cliente de API renova o access token sozinho se ele tiver expirado).
+  // Ao abrir o app o access token (só em memória) não existe: tenta recuperá-lo com o cookie
+  // de sessão. Sem cookie válido, a renovação falha e a pessoa vai para o login.
   useEffect(() => {
-    if (!session.getAccessToken() && !session.getRefreshToken()) {
-      setLoading(false);
-      return;
-    }
-    api
-      .me()
-      .then(setUser)
-      .catch(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        if (await refreshSession()) setUser(await api.me());
+      } catch {
         session.clear();
-        setUser(null);
-      })
-      .finally(() => setLoading(false));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // A sessão acabou e não pôde ser renovada (refresh token expirado ou revogado).
   useEffect(() => session.onExpired(() => setUser(null)), []);
+  // Logout em outra aba.
+  useEffect(() => session.onLoggedOutElsewhere(() => setUser(null)), []);
 
-  const login = useCallback((tokens: { token: string; refreshToken: string }, newUser: User) => {
+  const login = useCallback((tokens: { token: string }, newUser: User) => {
     session.set(tokens);
     setUser(newUser);
   }, []);
 
   const logout = useCallback(() => {
-    const refreshToken = session.getRefreshToken();
-    // Revoga a sessão no servidor; mesmo que a chamada falhe, o navegador esquece os tokens.
-    if (refreshToken) api.logout(refreshToken).catch(() => undefined);
-    session.clear();
+    // Revoga a sessão no servidor (que também apaga o cookie); mesmo que a chamada falhe,
+    // esta aba esquece o token e as outras abas são avisadas.
+    api.logout().catch(() => undefined);
+    session.broadcastLogout();
     setUser(null);
   }, []);
 
