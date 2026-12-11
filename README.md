@@ -109,6 +109,7 @@ Na página de cada item, a aba **Documentação e anexos** reúne o material que
 
 - **Toda rota de dados exige login.** As únicas rotas abertas são as de autenticação e os health checks.
 - **Sessão em duas peças:** access token JWT curto (1h) + refresh token opaco (30 dias), guardado no banco só como hash, **rotacionado a cada uso** e revogável. Logout encerra a sessão no servidor; reuso de um refresh token já rotacionado derruba todas as sessões derivadas daquele login. O frontend renova o access token em silêncio.
+- **Refresh token em cookie httpOnly (opcional):** com `AUTH_COOKIE_ENABLED=true` o refresh token também vai em cookie `HttpOnly`/`Secure`/`SameSite` (path `/api/auth`), com proteção CSRF (`X-CSRF-Protection: 1` + checagem de `Origin`) e CORS com credenciais. Padrão desligado; variáveis em `backend/.env.example`. Decisão e plano de migração: [`docs/adr/0001-refresh-token-em-cookie-httponly.md`](docs/adr/0001-refresh-token-em-cookie-httponly.md).
 - **Ninguém se cadastra como admin.** Admin é concedido por outro admin (painel) ou por `npm run user:promote -- email admin`. O Hub nunca fica sem admin ativo e um admin não remove o próprio acesso.
 - **Contas desativáveis** pelo painel; desativar encerra as sessões da pessoa. (O access token já emitido ainda vale até expirar — no máximo 1h.)
 - **Limite de requisições** por IP em login (10/15min), cadastro e redefinição de senha, além de um teto geral da API.

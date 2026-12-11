@@ -31,6 +31,17 @@ const schema = z.object({
 
   // Lista separada por vírgula. Vazio = qualquer origem (aceitável só em desenvolvimento).
   CORS_ORIGINS: z.string().default(""),
+  // Refresh token em cookie httpOnly (ADR 0001). Desligado por padrão: o fluxo atual (token no
+  // corpo da resposta, guardado pelo frontend) continua igual até o frontend migrar.
+  AUTH_COOKIE_ENABLED: booleanFromEnv,
+  AUTH_COOKIE_NAME: z.string().regex(/^[A-Za-z0-9_-]+$/, "use só letras, números, _ e -").default("flexia_rt"),
+  AUTH_COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).default("lax"),
+  // Padrão: true em produção. `SameSite=None` exige Secure.
+  AUTH_COOKIE_SECURE: booleanFromEnv,
+  AUTH_COOKIE_DOMAIN: z.string().default(""),
+  // Enquanto o frontend não migrar, o refresh token também segue no corpo do login/refresh.
+  // Depois da migração, desligue para que o token nunca fique acessível ao JavaScript.
+  AUTH_REFRESH_IN_BODY: booleanFromEnv,
   RATE_LIMIT_ENABLED: booleanFromEnv,
   // Atrás de um proxy reverso (nginx, load balancer) o IP real vem em X-Forwarded-For.
   TRUST_PROXY: booleanFromEnv,
@@ -79,6 +90,21 @@ function load() {
     );
   }
 
+  const cookieEnabled = env.AUTH_COOKIE_ENABLED ?? false;
+  const cookieSecure = env.AUTH_COOKIE_SECURE ?? isProduction;
+  const corsOrigins = env.CORS_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean);
+  if (cookieEnabled) {
+    if (isProduction && corsOrigins.length === 0) {
+      throw new Error("AUTH_COOKIE_ENABLED exige CORS_ORIGINS com as origens explícitas do frontend (CORS com credenciais).");
+    }
+    if (env.AUTH_COOKIE_SAMESITE === "none" && !cookieSecure) {
+      throw new Error("AUTH_COOKIE_SAMESITE=none exige AUTH_COOKIE_SECURE=true.");
+    }
+    if (isProduction && !cookieSecure) {
+      throw new Error("Em produção, AUTH_COOKIE_SECURE não pode ser false.");
+    }
+  }
+
   return {
     env: env.NODE_ENV,
     isProduction,
@@ -89,7 +115,15 @@ function load() {
     jwtSecret: env.JWT_SECRET,
     accessTokenTtl: env.ACCESS_TOKEN_TTL,
     refreshTokenTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
-    corsOrigins: env.CORS_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean),
+    corsOrigins,
+    authCookie: {
+      enabled: cookieEnabled,
+      name: env.AUTH_COOKIE_NAME,
+      sameSite: env.AUTH_COOKIE_SAMESITE,
+      secure: cookieSecure,
+      domain: env.AUTH_COOKIE_DOMAIN,
+      refreshInBody: env.AUTH_REFRESH_IN_BODY ?? true,
+    },
     rateLimitEnabled: env.RATE_LIMIT_ENABLED ?? !isTest,
     trustProxy: env.TRUST_PROXY ?? false,
     exposeResetToken: env.EXPOSE_RESET_TOKEN ?? !isProduction,
