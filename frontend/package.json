@@ -13,6 +13,7 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
+    "jspdf": "^4.2.1",
     "mermaid": "12.3.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
