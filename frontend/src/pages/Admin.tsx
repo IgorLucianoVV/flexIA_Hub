@@ -5,6 +5,7 @@ import { useAuth } from "../AuthContext";
 import type { AdminUser, AssistantInsights, AuditEntry, ForumCategory, UserRole } from "../types";
 import { ROLE_LABELS } from "../types";
 import { formatDateTime, formatDay, timeAgo } from "../lib/format";
+import { TrashTab } from "../components/TrashTab";
 import { IconThumbDown, IconThumbUp } from "../components/icons";
 
 const TABS = [
@@ -12,6 +13,7 @@ const TABS = [
   { id: "auditoria", label: "Auditoria" },
   { id: "assistente", label: "Uso do Assistente" },
   { id: "forum", label: "Categorias do fórum" },
+  { id: "lixeira", label: "Lixeira" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -27,7 +29,7 @@ export function AdminPage() {
     <div className="p-8 max-w-6xl mx-auto space-y-6">
       <header>
         <h1 className="text-2xl font-semibold">Administração</h1>
-        <p className="text-gray-500 text-sm mt-1">Contas e papéis, histórico de alterações e uso do Assistente de IA.</p>
+        <p className="text-gray-500 text-sm mt-1">Contas e papéis, histórico de alterações, lixeira e uso do Assistente de IA.</p>
       </header>
 
       <div className="flex gap-1 border-b border-gray-200" role="tablist">
@@ -50,6 +52,7 @@ export function AdminPage() {
       {tab === "auditoria" && <AuditTab />}
       {tab === "assistente" && <AssistantTab />}
       {tab === "forum" && <ForumCategoriesTab />}
+      {tab === "lixeira" && <TrashTab />}
     </div>
   );
 }

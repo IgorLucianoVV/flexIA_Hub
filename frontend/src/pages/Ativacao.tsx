@@ -103,7 +103,7 @@ export function Ativacao() {
   }
 
   async function deleteProject(project: ActivationProject) {
-    if (!window.confirm(`Apagar o projeto "${project.name}" com todas as fases e artefatos? Essa ação não pode ser desfeita.`)) return;
+    if (!window.confirm(`Apagar o projeto "${project.name}" com todas as fases e artefatos? Ele vai para a lixeira e um administrador pode restaurá-lo.`)) return;
     setError(null);
     try {
       await api.deleteActivationProject(project.id);

@@ -85,7 +85,7 @@ export function ForumThreadPage() {
 
   async function handleDeleteThread() {
     if (!id) return;
-    if (!window.confirm("Apagar este tópico e todas as respostas? Essa ação não pode ser desfeita.")) return;
+    if (!window.confirm("Apagar este tópico e todas as respostas? Eles vão para a lixeira e um administrador pode restaurá-los.")) return;
     try {
       await api.deleteForumThread(id);
       navigate("/forum");
@@ -112,7 +112,7 @@ export function ForumThreadPage() {
 
   async function handleDeleteReply(replyId: string) {
     if (!id) return;
-    if (!window.confirm("Apagar esta resposta?")) return;
+    if (!window.confirm("Apagar esta resposta? Ela vai para a lixeira e um administrador pode restaurá-la.")) return;
     try {
       await api.deleteForumReply(id, replyId);
       load();

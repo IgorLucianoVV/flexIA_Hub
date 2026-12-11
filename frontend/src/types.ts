@@ -401,3 +401,17 @@ export interface AssistantInsights {
   negative: { id: string; question: string; answer: string; feedback_comment: string | null; created_at: string; user_name: string }[];
   perDay: { date: string; questions: number }[];
 }
+
+// ---------------------------------------------------------------------------
+// Lixeira (admin)
+// ---------------------------------------------------------------------------
+export type TrashType = "cliente" | "catalogo" | "topico" | "resposta" | "ativacao" | "documento";
+
+export interface TrashEntry {
+  type: TrashType;
+  id: string;
+  title: string;
+  deleted_at: string;
+  deleted_by: string | null;
+  deleted_by_name: string | null;
+}

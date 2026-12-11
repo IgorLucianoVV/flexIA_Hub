@@ -22,6 +22,8 @@ import type {
   KnowledgeDetail,
   KnowledgeItem,
   Paginated,
+  TrashEntry,
+  TrashType,
   SearchResult,
   User,
   UserRole,
@@ -268,5 +270,9 @@ export const api = {
     patch<AdminUser>(`/admin/users/${id}`, data),
   getAuditLog: (params?: { q?: string; action?: string; limit?: number; offset?: number }) =>
     request<Paginated<AuditEntry>>(`/admin/audit${toQueryString(params)}`),
+  getTrash: (params?: { type?: TrashType; limit?: number; offset?: number }) =>
+    request<Paginated<TrashEntry>>(`/admin/trash${toQueryString(params)}`),
+  restoreFromTrash: (type: TrashType, id: string) =>
+    request<{ type: TrashType; id: string; title: string; restored: boolean }>(`/admin/trash/${type}/${id}/restore`, { method: "POST" }),
   getAssistantInsights: () => request<AssistantInsights>("/admin/assistant/insights"),
 };
