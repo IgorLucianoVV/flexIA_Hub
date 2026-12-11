@@ -6,3 +6,6 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
 });
+
+// jsdom não implementa rolagem de elementos.
+Element.prototype.scrollTo = () => undefined;
