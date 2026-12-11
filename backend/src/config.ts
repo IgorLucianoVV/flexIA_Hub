@@ -51,6 +51,9 @@ const schema = z.object({
   GITLAB_URL: z.string().default(""),
   GITLAB_TOKEN: z.string().default(""),
   GITLAB_GROUP: z.string().default(""),
+  GITLAB_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(30_000),
+  GITLAB_MAX_PAGES: z.coerce.number().int().positive().max(1000).default(50),
+  GITLAB_MAX_RETRIES: z.coerce.number().int().nonnegative().max(10).default(3),
   CLICKUP_API_TOKEN: z.string().default(""),
   CLICKUP_TEAM_ID: z.string().default(""),
 });
@@ -79,6 +82,21 @@ function load() {
     );
   }
 
+  const gitlabUrl = env.GITLAB_URL.trim();
+  if (gitlabUrl) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(gitlabUrl);
+    } catch {
+      /* tratado abaixo */
+    }
+    if (!parsedUrl || !["http:", "https:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+      throw new Error(
+        "GITLAB_URL inválida: use uma URL http(s) sem credenciais embutidas (ex.: https://gitlab.suaempresa.com)."
+      );
+    }
+  }
+
   return {
     env: env.NODE_ENV,
     isProduction,
@@ -98,7 +116,14 @@ function load() {
     reindexDebounceMs: env.REINDEX_DEBOUNCE_MS,
     uploadsDir: path.resolve(env.UPLOADS_DIR || path.join(process.cwd(), "data", "uploads")),
     maxUploadBytes: Math.round(env.MAX_UPLOAD_MB * 1024 * 1024),
-    gitlab: { url: env.GITLAB_URL, token: env.GITLAB_TOKEN, group: env.GITLAB_GROUP },
+    gitlab: {
+      url: gitlabUrl,
+      token: env.GITLAB_TOKEN.trim(),
+      group: env.GITLAB_GROUP.trim(),
+      timeoutMs: env.GITLAB_TIMEOUT_MS,
+      maxPages: env.GITLAB_MAX_PAGES,
+      maxRetries: env.GITLAB_MAX_RETRIES,
+    },
     clickup: { apiToken: env.CLICKUP_API_TOKEN, teamId: env.CLICKUP_TEAM_ID },
   };
 }
