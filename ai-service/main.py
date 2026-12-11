@@ -98,6 +98,8 @@ def health():
     body = {
         "ok": database["ok"],
         "configured": agent_graph.is_configured(),
+        # Síntese por IA ativa? (modelos, timeout e resultado da última chamada; sem a chave)
+        "synthesis": agent_graph.provider_status(),
         "service": "flexia-hub-ai-service",
         "checks": {"database": database},
     }

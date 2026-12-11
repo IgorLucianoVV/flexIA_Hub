@@ -45,6 +45,10 @@ class Settings:
     anthropic_api_key: str
     router_model: str
     synthesis_model: str
+    # Timeout (s) por chamada ao provedor de IA e nº de novas tentativas em erro transitório
+    # (rede, 429, 5xx). O SDK da Anthropic faz o backoff entre as tentativas.
+    ai_timeout_seconds: float
+    ai_max_retries: int
     # Fração do índice que pode mudar antes de o modelo de embeddings ser reajustado do zero.
     refit_threshold: float
 
@@ -69,6 +73,8 @@ def load_settings() -> Settings:
         # barato para o roteamento, um equilibrado para a síntese.
         router_model=os.environ.get("AI_ROUTER_MODEL", "claude-haiku-5-5").strip(),
         synthesis_model=os.environ.get("AI_SYNTHESIS_MODEL", "claude-sonnet-5-5").strip(),
+        ai_timeout_seconds=float(os.environ.get("AI_TIMEOUT_SECONDS", "30")),
+        ai_max_retries=int(os.environ.get("AI_MAX_RETRIES", "2")),
         refit_threshold=float(os.environ.get("RAG_REFIT_THRESHOLD", "0.3")),
     )
     if settings.is_production and not settings.service_token:
