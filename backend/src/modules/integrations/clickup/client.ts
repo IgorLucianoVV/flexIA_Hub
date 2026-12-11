@@ -1,12 +1,15 @@
-import axios from "axios";
+import type { AxiosInstance } from "axios";
 import { config } from "../../../config";
 import { pool } from "../../../db";
+import { HttpError } from "../../../lib/errors";
+import { logger } from "../../../lib/logger";
 import { recalculateClientHealth } from "../../clients/healthScore";
+import { createClickupHttp, describeClickupError, fetchClickupTasks, isAuthError, ClickupTask } from "./api";
 
 /**
  * Integração real com o ClickUp para a Visão 360 do Cliente.
  *
- * Requer CLICKUP_API_TOKEN no .env (gerar em ClickUp > Settings > Apps > API Token).
+ * Requer CLICKUP_API_TOKEN no .env (e CLICKUP_TEAM_ID para mapeamentos por tag/campo) (gerar em ClickUp > Settings > Apps > API Token).
  *
  * A associação task -> cliente é resolvida via `client_clickup_mappings`:
  *   - mapping_type = 'custom_field' -> mapping_value é o nome do campo customizado "Cliente"
@@ -14,8 +17,8 @@ import { recalculateClientHealth } from "../../clients/healthScore";
  *   - mapping_type = 'tag'          -> mapping_value é o nome da tag associada ao cliente
  *   - mapping_type = 'list'         -> mapping_value é o list_id do ClickUp dedicado ao cliente
  */
-export async function syncClickupTasksForAllClients() {
-  const CLICKUP_API_TOKEN = config.clickup.apiToken;
+export async function syncClickupTasksForAllClients(deps: { http?: AxiosInstance; sleep?: (ms: number) => Promise<void> } = {}) {
+  const { apiToken: CLICKUP_API_TOKEN, teamId, timeoutMs, maxPages, maxRetries } = config.clickup;
   if (!CLICKUP_API_TOKEN) {
     return {
       synced: false as const,
@@ -25,11 +28,8 @@ export async function syncClickupTasksForAllClients() {
     };
   }
 
-  const api = axios.create({
-    baseURL: "https://api.clickup.com/api/v2",
-    headers: { Authorization: CLICKUP_API_TOKEN },
-    timeout: 30_000,
-  });
+  const api = deps.http ?? createClickupHttp(CLICKUP_API_TOKEN, timeoutMs);
+  const fetchOpts = { maxPages, maxRetries, retryBaseMs: 1000, sleep: deps.sleep, token: CLICKUP_API_TOKEN };
 
   const { rows: mappings } = await pool.query(
     `SELECT m.*, c.name AS client_name FROM client_clickup_mappings m JOIN clients c ON c.id = m.client_id`
@@ -40,30 +40,24 @@ export async function syncClickupTasksForAllClients() {
 
   for (const mapping of mappings) {
     try {
-      let tasks: any[] = [];
+      let tasks: ClickupTask[] = [];
 
       if (mapping.mapping_type === "list") {
-        const { data } = await api.get(`/list/${mapping.mapping_value}/task`, {
-          params: { include_closed: true },
-        });
-        tasks = data.tasks ?? [];
-      } else if (mapping.mapping_type === "tag") {
-        // Requer o team_id (workspace) — usamos CLICKUP_TEAM_ID do .env
-        const teamId = config.clickup.teamId;
-        const { data } = await api.get(`/team/${teamId}/task`, {
-          params: { tags: [mapping.mapping_value], include_closed: true },
-        });
-        tasks = data.tasks ?? [];
-      } else if (mapping.mapping_type === "custom_field") {
-        const teamId = config.clickup.teamId;
-        const { data } = await api.get(`/team/${teamId}/task`, {
-          params: { include_closed: true },
-        });
-        tasks = (data.tasks ?? []).filter((t: any) =>
-          (t.custom_fields ?? []).some(
-            (f: any) => f.name === mapping.mapping_value && f.value === mapping.client_name
-          )
-        );
+        tasks = await fetchClickupTasks(api, `/list/${encodeURIComponent(mapping.mapping_value)}/task`, { include_closed: true }, fetchOpts);
+      } else if (mapping.mapping_type === "tag" || mapping.mapping_type === "custom_field") {
+        if (!teamId) {
+          errors.push(`Cliente ${mapping.client_name}: CLICKUP_TEAM_ID não configurado — necessário para mapeamento por ${mapping.mapping_type}.`);
+          continue;
+        }
+        const path = `/team/${encodeURIComponent(teamId)}/task`;
+        if (mapping.mapping_type === "tag") {
+          tasks = await fetchClickupTasks(api, path, { tags: [mapping.mapping_value], include_closed: true }, fetchOpts);
+        } else {
+          const all = await fetchClickupTasks(api, path, { include_closed: true }, fetchOpts);
+          tasks = all.filter((t) =>
+            (t.custom_fields ?? []).some((f) => f.name === mapping.mapping_value && f.value === mapping.client_name)
+          );
+        }
       }
 
       for (const task of tasks) {
@@ -89,8 +83,14 @@ export async function syncClickupTasksForAllClients() {
         );
         totalSynced++;
       }
-    } catch (err: any) {
-      errors.push(`Cliente ${mapping.client_name}: ${err.message}`);
+    } catch (err) {
+      // Credencial inválida vale para todos os mapeamentos: aborta com 502 em vez de repetir o erro N vezes.
+      if (isAuthError(err)) {
+        throw new HttpError(502, `Não foi possível consultar o ClickUp: ${describeClickupError(err, CLICKUP_API_TOKEN)}`);
+      }
+      const reason = describeClickupError(err, CLICKUP_API_TOKEN);
+      logger.warn({ clientId: mapping.client_id }, `ClickUp: falha no mapeamento — ${reason}`);
+      errors.push(`Cliente ${mapping.client_name}: ${reason}`);
     }
   }
 
