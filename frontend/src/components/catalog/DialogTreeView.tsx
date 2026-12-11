@@ -97,7 +97,7 @@ export function DialogTreeView({ tree }: { tree: DialogTree }) {
       }
       return next;
     });
-    requestAnimationFrame(() => document.getElementById(`dt-${id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+    requestAnimationFrame(() => document.getElementById(`dt-${id}`)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }));
   }
 
   function toggle(id: string) {
