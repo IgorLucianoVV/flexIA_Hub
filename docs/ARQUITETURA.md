@@ -84,7 +84,7 @@ Grafo LangGraph de três nós: `route` (um modelo rápido escolhe as categorias)
 | SQL direto, sem ORM | Consultas explícitas, sem dependência de binários | Sem tipos gerados a partir do schema |
 | Eventos in-process | Efeitos colaterais desacoplados, sem infraestrutura nova | Evento se perde se o processo cair entre a escrita e o assinante |
 | JWT sem consulta ao banco | Autenticação barata por requisição | Revogação não é instantânea (até 1h) |
-| Tokens em `localStorage` | Sessão entre abas, implementação simples | Exposição a XSS; mitigada por token curto e refresh revogável |
+| Tokens em `localStorage` | Sessão entre abas, implementação simples | Exposição a XSS; mitigada por token curto e refresh revogável. O backend já suporta refresh token em cookie httpOnly (flag `AUTH_COOKIE_ENABLED`, ver ADR 0001); falta o frontend migrar |
 | Embeddings locais (LSA) | Zero credencial, zero rede | Qualidade semântica inferior à de um modelo neural |
 | Arquivos anexados em disco local (volume) | Simples, sem serviço novo | Uma réplica só do backend escreve no volume; para várias réplicas, trocar `lib/storage.ts` por S3/MinIO |
 | Um PostgreSQL para tudo | Uma coisa só para operar e fazer backup | Em escala muito maior, busca e vetores podem pedir serviços dedicados |

@@ -43,6 +43,10 @@ app.use(
   cors({
     // Em produção, liste as origens do frontend em CORS_ORIGINS. Vazio = qualquer origem (dev).
     origin: config.corsOrigins.length > 0 ? config.corsOrigins : true,
+    // Com o cookie de sessão ligado o navegador precisa poder enviá-lo entre origens; por isso
+    // a origem nunca é "*" (em produção a config exige CORS_ORIGINS explícito).
+    credentials: config.authCookie.enabled,
+    allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id", "X-CSRF-Protection", "X-Token-Mode"],
     exposedHeaders: ["X-Request-Id"],
   })
 );

@@ -10,6 +10,7 @@ import { logger } from "../../lib/logger";
 import { loginLimiter, passwordResetLimiter, registerLimiter } from "../../lib/rateLimit";
 import { parse, text } from "../../lib/validate";
 import { AuthedRequest, requireAuth } from "./middleware";
+import { assertCsrfSafe, clearRefreshCookie, readRefreshCookie, sessionResponse } from "./cookie";
 import { endAllSessions, endSession, rotateSession, startSession } from "./tokens";
 
 export const authRouter = Router();
@@ -78,7 +79,7 @@ authRouter.post("/register", registerLimiter, async (req, res) => {
     contentChanged: false,
   });
 
-  res.status(201).json({ ...session, user });
+  res.status(201).json({ ...sessionResponse(req, res, session), user });
 });
 
 // POST /api/auth/login
@@ -104,20 +105,43 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
   await pool.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [userRow.id]);
   const user = { id: userRow.id, name: userRow.name, email: userRow.email, role: userRow.role };
   const session = await startSession(user, req.headers["user-agent"]);
-  res.json({ ...session, user });
+  res.json({ ...sessionResponse(req, res, session), user });
 });
 
-// POST /api/auth/refresh { refreshToken } -> novo par de tokens (rotação)
+// POST /api/auth/refresh -> novo par de tokens (rotação).
+// O refresh token vem no corpo ({ refreshToken }, fluxo atual) ou, com AUTH_COOKIE_ENABLED,
+// no cookie httpOnly — nesse caso a rota exige a proteção CSRF (ver cookie.ts).
 authRouter.post("/refresh", async (req, res) => {
-  const { refreshToken } = parse(refreshSchema, req.body);
-  const session = await rotateSession(refreshToken, req.headers["user-agent"]);
-  res.json(session);
+  const fromBody = typeof req.body?.refreshToken === "string" && req.body.refreshToken.length > 0;
+  let refreshToken: string;
+  if (fromBody) {
+    refreshToken = parse(refreshSchema, req.body).refreshToken;
+  } else {
+    const fromCookie = readRefreshCookie(req);
+    if (!fromCookie) {
+      parse(refreshSchema, req.body); // sem cookie: erro de validação clássico (refreshToken é obrigatório)
+      throw unauthorized("Sessão inválida. Entre de novo.");
+    }
+    assertCsrfSafe(req);
+    refreshToken = fromCookie;
+  }
+  try {
+    const session = await rotateSession(refreshToken, req.headers["user-agent"]);
+    res.json(sessionResponse(req, res, session));
+  } catch (err) {
+    clearRefreshCookie(res); // cookie inválido/expirado/revogado não deve ficar sendo reenviado
+    throw err;
+  }
 });
 
-// POST /api/auth/logout { refreshToken } -> revoga a sessão no servidor
+// POST /api/auth/logout -> revoga a sessão no servidor e apaga o cookie
 authRouter.post("/logout", async (req, res) => {
-  const refreshToken = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : "";
+  const fromBody = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : "";
+  const fromCookie = fromBody ? undefined : readRefreshCookie(req);
+  if (fromCookie) assertCsrfSafe(req);
+  const refreshToken = fromBody || fromCookie || "";
   if (refreshToken) await endSession(refreshToken);
+  clearRefreshCookie(res);
   res.status(204).send();
 });
 
