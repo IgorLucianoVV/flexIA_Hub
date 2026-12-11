@@ -5,6 +5,7 @@ import { useAuth } from "../AuthContext";
 import type { KnowledgeDetail, KnowledgeItem } from "../types";
 import { Badge } from "../components/Badge";
 import { ScoreBadge } from "../components/ScoreBadge";
+import { UsageBadge } from "../components/UsageBadge";
 import { AttachmentsPanel } from "../components/catalog/AttachmentsPanel";
 import { IconAlert, IconExternal } from "../components/icons";
 import { KNOWLEDGE_STATUS_LABELS, KNOWLEDGE_TYPE_LABELS, formatDay } from "../lib/format";
@@ -111,6 +112,7 @@ export function CatalogoItemPage() {
               <span className="text-xs font-medium text-indigo-600">{KNOWLEDGE_TYPE_LABELS[item.type] ?? item.type}</span>
               <Badge value={item.status} label={KNOWLEDGE_STATUS_LABELS[item.status] ?? item.status} />
               <ScoreBadge scorecard={item.scorecard} />
+              <UsageBadge item={item} detailed />
               {item.client_name && item.client_id && (
                 <Link to={`/clientes/${item.client_id}`} className="text-[11px] text-indigo-600 bg-indigo-50 rounded-full px-2 py-0.5 hover:underline">
                   {item.client_name}
