@@ -24,8 +24,8 @@ export function RegisterPage() {
     setError(null);
     setLoading(true);
     try {
-      const { token, refreshToken, user } = await api.register({ name, email, password, role });
-      login({ token, refreshToken }, user);
+      const { token, user } = await api.register({ name, email, password, role });
+      login({ token }, user);
       navigate("/", { replace: true });
     } catch (err: any) {
       setError(err.message);

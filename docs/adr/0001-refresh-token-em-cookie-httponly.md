@@ -1,6 +1,6 @@
 # ADR 0001 — Refresh token em cookie httpOnly
 
-- Status: aceito (backend implementado, atrás de feature flag; frontend migra em tarefa própria)
+- Status: aceito (backend atrás de feature flag; frontend migrado na GFL-20)
 - Tarefa: GFL-19
 
 ## Contexto
