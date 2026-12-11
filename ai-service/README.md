@@ -20,9 +20,25 @@ Sem `ANTHROPIC_API_KEY`, as etapas 1 e 2 funcionam normalmente (sem LLM) e a eta
 os trechos recuperados, agrupados por tipo, com a similaridade e o caminho pelo qual cada um
 foi encontrado.
 
-> Os modelos `claude-3-5-*` usados em versões anteriores foram aposentados pela Anthropic;
-> os padrões foram atualizados. O caminho com chave configurada **não foi exercitado** neste
-> ambiente (não há chave) — vale um teste rápido ao configurá-la.
+### Chave de IA e degradação
+
+- `ANTHROPIC_API_KEY` é lida só do ambiente (`config.py`); nunca é registrada em log nem
+  devolvida por nenhum endpoint. Modelos: `AI_ROUTER_MODEL` e `AI_SYNTHESIS_MODEL`.
+- Cada chamada ao provedor tem timeout (`AI_TIMEOUT_SECONDS`, padrão 30) e novas tentativas
+  com backoff do SDK (`AI_MAX_RETRIES`, padrão 2) para erro transitório (rede, 429, 5xx).
+- Se a síntese ainda falhar (erro, limite de uso, timeout, resposta vazia), a pergunta **não
+  falha**: a resposta traz os trechos da busca com um aviso, e `/ask` devolve
+  `synthesis: "fallback_erro"`. Se o roteamento falhar, todas as categorias são consultadas.
+  Valores de `synthesis`: `ok`, `sem_chave`, `fallback_erro`.
+- Logs de falha registram só o nome da classe do erro — nem a mensagem do provedor, nem a
+  pergunta, nem o prompt (podem conter dados de cliente).
+- `GET /health` traz `synthesis`: `active` (há chave), modelos, timeout/retries e `last_call`
+  (`status` ok/erro, horário, classe do erro) — sem a chave. `configured` segue como antes.
+
+Testes (`tests/test_synthesis.py`) usam um cliente do provedor falso: sucesso, erro, timeout,
+limite, resposta vazia, ausência de chave e não-vazamento da chave/pergunta nos logs. O
+primeiro teste com chave real continua recomendado ao configurá-la (uma pergunta no Assistente
+e conferir `/health` → `synthesis.last_call.status == "ok"`).
 
 ## Busca híbrida (`rag.py`)
 

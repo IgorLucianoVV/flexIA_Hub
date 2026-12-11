@@ -20,6 +20,7 @@ dele?") são reescritas com o contexto anterior antes da busca, e a síntese enx
 """
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TypedDict
 
 from langchain_anthropic import ChatAnthropic
@@ -75,6 +76,32 @@ class AgentState(TypedDict, total=False):
     citations: List[Dict[str, Any]]
     answer: str
     ai_configured: bool
+    # "ok" | "sem_chave" | "fallback_erro" — como a síntese foi produzida.
+    synthesis: str
+
+# Estado da última chamada ao provedor, exposto em /health. Guarda só o NOME da classe do
+# erro (nunca a mensagem, que pode ecoar trecho do prompt) e o horário.
+_last_call: Dict[str, Any] = {"status": None, "at": None, "error_type": None}
+
+
+def _record_call(status: str, error: Optional[BaseException] = None) -> None:
+    _last_call.update(
+        status=status,
+        at=datetime.now(timezone.utc).isoformat(),
+        error_type=type(error).__name__ if error else None,
+    )
+
+
+def provider_status() -> Dict[str, Any]:
+    """Resumo para o /health. Nunca inclui a chave."""
+    return {
+        "active": is_configured(),
+        "router_model": settings.router_model,
+        "synthesis_model": settings.synthesis_model,
+        "timeout_seconds": settings.ai_timeout_seconds,
+        "max_retries": settings.ai_max_retries,
+        "last_call": dict(_last_call),
+    }
 
 
 def is_configured() -> bool:
@@ -82,11 +109,23 @@ def is_configured() -> bool:
 
 
 def _router_llm():
-    return ChatAnthropic(model=settings.router_model, api_key=settings.anthropic_api_key, max_tokens=200)
+    return ChatAnthropic(
+        model=settings.router_model,
+        api_key=settings.anthropic_api_key,
+        max_tokens=200,
+        timeout=settings.ai_timeout_seconds,
+        max_retries=settings.ai_max_retries,
+    )
 
 
 def _synthesis_llm():
-    return ChatAnthropic(model=settings.synthesis_model, api_key=settings.anthropic_api_key, max_tokens=1200)
+    return ChatAnthropic(
+        model=settings.synthesis_model,
+        api_key=settings.anthropic_api_key,
+        max_tokens=1200,
+        timeout=settings.ai_timeout_seconds,
+        max_retries=settings.ai_max_retries,
+    )
 
 
 def _text_of(response: Any) -> str:
@@ -132,9 +171,13 @@ def route_node(state: AgentState) -> AgentState:
         start, end = text.find("{"), text.rfind("}")
         parsed = json.loads(text[start : end + 1])
         sources = [s for s in parsed.get("sources", []) if s in ALL_SOURCES] or ALL_SOURCES
-    except Exception:  # noqa: BLE001 — se o roteamento falhar, busca em tudo em vez de falhar a pergunta
-        logger.warning("Roteamento por LLM falhou; consultando todas as categorias", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 — se o roteamento falhar, busca em tudo em vez de falhar a pergunta
+        # Sem exc_info: o traceback do SDK pode carregar o corpo da requisição (a pergunta).
+        logger.warning("Roteamento por LLM falhou (%s); consultando todas as categorias", type(exc).__name__)
+        _record_call("erro", exc)
         sources = ALL_SOURCES
+    else:
+        _record_call("ok")
 
     return {**state, "search_query": search_query, "sources": sources, "ai_configured": True}
 
@@ -178,7 +221,7 @@ def synthesize_node(state: AgentState) -> AgentState:
     retrieved = state.get("retrieved", {})
 
     if not state.get("ai_configured"):
-        return {**state, "answer": _fallback_answer(retrieved)}
+        return {**state, "answer": _fallback_answer(retrieved), "synthesis": "sem_chave"}
 
     context_json = json.dumps(retrieved, ensure_ascii=False, default=str, indent=2)
     system = (
@@ -202,18 +245,34 @@ def synthesize_node(state: AgentState) -> AgentState:
         messages.append(AIMessage(content=turn["answer"]))
     messages.append(HumanMessage(content=state["question"]))
 
-    resp = _synthesis_llm().invoke(messages)
-    return {**state, "answer": _text_of(resp)}
+    try:
+        resp = _synthesis_llm().invoke(messages)
+        answer = _text_of(resp).strip()
+        if not answer:
+            raise ValueError("resposta vazia do provedor")
+    except Exception as exc:  # noqa: BLE001 — erro, limite de uso ou timeout: degrada para a busca sem síntese
+        logger.error("Síntese por LLM falhou (%s); respondendo só com a busca", type(exc).__name__)
+        _record_call("erro", exc)
+        return {**state, "answer": _fallback_answer(retrieved, provider_error=True), "synthesis": "fallback_erro"}
+    _record_call("ok")
+    return {**state, "answer": answer, "synthesis": "ok"}
 
 
-def _fallback_answer(retrieved: Dict[str, Any]) -> str:
-    """Resposta sem LLM (ANTHROPIC_API_KEY não configurada): lista os chunks recuperados
-    pelo RAG, agrupados por tipo, sem síntese por IA."""
-    lines = [
-        "⚠️ O assistente de IA ainda não está configurado com uma chave da Anthropic — "
-        "abaixo estão os trechos mais relevantes encontrados pela busca RAG, sem síntese por IA.",
-        "",
-    ]
+def _fallback_answer(retrieved: Dict[str, Any], provider_error: bool = False) -> str:
+    """Resposta sem LLM (sem chave, ou provedor com erro/limite/timeout): lista os chunks
+    recuperados pelo RAG, agrupados por tipo, sem síntese por IA."""
+    if provider_error:
+        notice = (
+            "⚠️ Não foi possível gerar a síntese por IA agora (o provedor não respondeu ou "
+            "atingiu o limite de uso) — abaixo estão os trechos mais relevantes encontrados "
+            "pela busca RAG, sem síntese. Tente novamente em instantes."
+        )
+    else:
+        notice = (
+            "⚠️ O assistente de IA ainda não está configurado com uma chave da Anthropic — "
+            "abaixo estão os trechos mais relevantes encontrados pela busca RAG, sem síntese por IA."
+        )
+    lines = [notice, ""]
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for c in retrieved.get("chunks", []):
         grouped.setdefault(c["source_type"], []).append(c)
@@ -274,4 +333,5 @@ def ask(question: str, history: Optional[List[HistoryTurn]] = None) -> Dict[str,
         "sources_used": result.get("sources", []),
         "citations": result.get("citations", []),
         "ai_configured": result.get("ai_configured", False),
+        "synthesis": result.get("synthesis", "sem_chave"),
     }
