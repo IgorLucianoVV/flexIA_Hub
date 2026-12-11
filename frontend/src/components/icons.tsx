@@ -345,3 +345,12 @@ export function LogoMark({ className = "h-8 w-8" }: { className?: string }) {
     </svg>
   );
 }
+
+/** Parar uma ação em andamento (ex.: interromper a resposta do assistente). */
+export function IconStop(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" />
+    </Svg>
+  );
+}

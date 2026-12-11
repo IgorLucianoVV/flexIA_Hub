@@ -89,3 +89,40 @@ describe("cliente de API — renovação de sessão", () => {
     expect(error.message).toMatch(/Não foi possível falar com o servidor/);
   });
 });
+
+describe("cliente de API — streaming do assistente", () => {
+  const sse = (...parts: string[]) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const p of parts) controller.enqueue(new TextEncoder().encode(p));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "text/event-stream" } }
+    );
+  const final = { answer: "Olá mundo", citations: [], sources_used: [], ai_configured: true, interactionId: "x" };
+
+  it("entrega os pedaços em ordem, mesmo com eventos cortados entre leituras", async () => {
+    session.set({ token: "t", refreshToken: "r" });
+    fetchMock.mockResolvedValueOnce(
+      sse('event: meta\ndata: {"citations":[],"sources_used":[],"ai_configured":true}\n\nevent: token\ndata: {"text":"Ol', 'á "}\n\nevent: token\ndata: {"text":"mundo"}\n\n', `event: done\ndata: ${JSON.stringify(final)}\n\n`)
+    );
+    const tokens: string[] = [];
+    await expect(api.askAssistantStream("oi", { onToken: (t) => tokens.push(t) })).resolves.toEqual(final);
+    expect(tokens).toEqual(["Olá ", "mundo"]);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/assistant/ask/stream");
+  });
+
+  it("falha se o stream termina sem o evento final", async () => {
+    session.set({ token: "t", refreshToken: "r" });
+    fetchMock.mockResolvedValueOnce(sse('event: token\ndata: {"text":"x"}\n\n'));
+    await expect(api.askAssistantStream("oi", { onToken: () => undefined })).rejects.toThrow(/interrompida/);
+  });
+
+  it("transforma o evento de erro em ApiError", async () => {
+    session.set({ token: "t", refreshToken: "r" });
+    fetchMock.mockResolvedValueOnce(sse('event: error\ndata: {"error":"Falha do provedor"}\n\n'));
+    await expect(api.askAssistantStream("oi", { onToken: () => undefined })).rejects.toThrow("Falha do provedor");
+  });
+});

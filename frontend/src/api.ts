@@ -5,6 +5,7 @@ import type {
   AppNotification,
   AssistantInsights,
   AssistantInteraction,
+  AssistantCitation,
   AssistantResponse,
   AuditEntry,
   Client,
@@ -27,6 +28,7 @@ import type {
   UserRole,
 } from "./types";
 import { session } from "./session";
+import { createSseParser } from "./lib/sse";
 
 const BASE = "/api";
 
@@ -131,6 +133,53 @@ const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 const patch = <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 const del = <T = void>(path: string) => request<T>(path, { method: "DELETE" });
+
+export interface AssistantStreamHandlers {
+  /** Fontes encontradas pela busca (chegam antes do texto). */
+  onMeta?: (meta: { sources_used: string[]; citations: AssistantCitation[]; ai_configured: boolean }) => void;
+  /** Pedaço de texto da resposta, na ordem em que chega. */
+  onToken: (text: string) => void;
+  signal?: AbortSignal;
+}
+
+/** Pergunta ao assistente com a resposta em streaming (SSE). Resolve com o payload final;
+ * lança `ApiError` se o servidor recusar ou o stream falhar no meio. */
+async function askAssistantStream(question: string, handlers: AssistantStreamHandlers): Promise<AssistantResponse> {
+  const res = await requestRaw("/assistant/ask/stream", {
+    method: "POST",
+    body: JSON.stringify({ question }),
+    signal: handlers.signal,
+    headers: { Accept: "text/event-stream" },
+  });
+  if (!res.body) throw new ApiError(0, "O navegador não conseguiu abrir a resposta em tempo real.");
+
+  const parse = createSseParser();
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let done: AssistantResponse | null = null;
+  try {
+    for (;;) {
+      let chunk: ReadableStreamReadResult<string>;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        if (handlers.signal?.aborted) throw err;
+        throw new ApiError(0, "A conexão caiu durante a resposta.");
+      }
+      if (chunk.done) break;
+      for (const { event, data } of parse(chunk.value)) {
+        const payload = data as any;
+        if (event === "meta") handlers.onMeta?.(payload);
+        else if (event === "token") handlers.onToken(String(payload?.text ?? ""));
+        else if (event === "done") done = payload as AssistantResponse;
+        else if (event === "error") throw new ApiError(502, payload?.error || "Falha ao gerar a resposta do assistente");
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+  if (!done) throw new ApiError(0, "A resposta foi interrompida antes de terminar.");
+  return done;
+}
 
 export const api = {
   // Autenticação
@@ -251,6 +300,7 @@ export const api = {
   deleteForumReply: (threadId: string, replyId: string) => del(`/forum/threads/${threadId}/replies/${replyId}`),
 
   // Assistente de IA
+  askAssistantStream,
   askAssistant: (question: string) => post<AssistantResponse>("/assistant/ask", { question }),
   getAssistantStatus: () => request<{ ok: boolean; configured: boolean }>("/assistant/status"),
   getAssistantHistory: () => request<AssistantInteraction[]>("/assistant/history"),

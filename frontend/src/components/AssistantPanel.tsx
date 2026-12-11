@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { AssistantCitation } from "../types";
 import { AnswerText } from "./AnswerText";
-import { IconSpark, IconSync, IconThumbDown, IconThumbUp } from "./icons";
+import { IconSpark, IconStop, IconSync, IconThumbDown, IconThumbUp } from "./icons";
 
 interface Exchange {
   /** Id da interação gravada no servidor (permite avaliar a resposta). */
@@ -13,8 +13,23 @@ interface Exchange {
   citations?: AssistantCitation[];
   feedback?: 1 | -1 | null;
   error?: string;
+  /** Aguardando o primeiro pedaço da resposta. */
   loading: boolean;
+  /** Texto chegando em tempo real. */
+  streaming?: boolean;
+  /** Tentando de novo após uma queda de conexão. */
+  reconnecting?: boolean;
+  /** O usuário parou a resposta antes do fim (ela não é gravada no histórico). */
+  stopped?: boolean;
+  /** Chave local estável para localizar a troca enquanto ela chega. */
+  uid?: number;
 }
+
+/** O servidor não tem (ainda) o endpoint de streaming: cai para a resposta completa. */
+const isStreamUnavailable = (err: unknown) => err instanceof ApiError && [404, 405, 501].includes(err.status);
+const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
+
+let nextUid = 1;
 
 const SUGGESTIONS = [
   "Quais clientes estão em risco agora?",
@@ -44,6 +59,11 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const [reindexing, setReindexing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const busy = exchanges.some((ex) => ex.loading || ex.streaming);
+
+  // Fechar o painel ou sair da tela corta a resposta em andamento.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!open) return;
@@ -88,19 +108,84 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  async function ask(q: string) {
+  async function ask(q: string, retryUid?: number) {
     const text = q.trim();
-    if (!text) return;
+    if (!text || busy) return;
+    const uid = retryUid ?? nextUid++;
     setQuestion("");
-    setExchanges((prev) => [...prev, { question: text, loading: true }]);
+    setExchanges((prev) =>
+      retryUid === undefined
+        ? [...prev, { uid, question: text, loading: true }]
+        : prev.map((ex) => (ex.uid === uid ? { uid, question: text, loading: true } : ex))
+    );
     const update = (patch: Partial<Exchange>) =>
-      setExchanges((prev) => prev.map((ex, i) => (i === prev.length - 1 ? { ...ex, ...patch, loading: false } : ex)));
+      setExchanges((prev) => prev.map((ex) => (ex.uid === uid ? { ...ex, ...patch } : ex)));
+    const append = (chunk: string) =>
+      setExchanges((prev) =>
+        prev.map((ex) => (ex.uid === uid ? { ...ex, loading: false, reconnecting: false, streaming: true, answer: (ex.answer ?? "") + chunk } : ex))
+      );
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let received = false;
+    const attempt = () =>
+      api.askAssistantStream(text, {
+        signal: controller.signal,
+        // As fontes só aparecem ao final, junto com a avaliação; aqui só guardamos.
+        onToken: (chunk) => {
+          received = true;
+          append(chunk);
+        },
+      });
+
     try {
-      const response = await api.askAssistant(text);
-      update({ id: response.interactionId, answer: response.answer, citations: response.citations, feedback: null });
+      let response;
+      try {
+        response = await attempt();
+      } catch (err) {
+        // Queda antes de qualquer texto: uma nova tentativa automática.
+        if (isAbort(err) || isStreamUnavailable(err) || received || !(err instanceof ApiError) || err.status !== 0) throw err;
+        update({ reconnecting: true, answer: undefined });
+        response = await attempt();
+      }
+      update({
+        id: response.interactionId,
+        answer: response.answer,
+        citations: response.citations,
+        feedback: null,
+        loading: false,
+        streaming: false,
+        reconnecting: false,
+      });
     } catch (err: any) {
-      update({ error: err.message });
+      if (isAbort(err)) {
+        update({ loading: false, streaming: false, reconnecting: false, stopped: true });
+      } else if (!received && (isStreamUnavailable(err) || (err instanceof ApiError && err.status === 0))) {
+        // Plano B: o endpoint completo (sem streaming).
+        try {
+          const response = await api.askAssistant(text);
+          update({
+            id: response.interactionId,
+            answer: response.answer,
+            citations: response.citations,
+            feedback: null,
+            loading: false,
+            streaming: false,
+            reconnecting: false,
+          });
+        } catch (fallbackErr: any) {
+          update({ error: fallbackErr.message, loading: false, streaming: false, reconnecting: false });
+        }
+      } else {
+        update({ error: err.message, loading: false, streaming: false, reconnecting: false });
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
     }
+  }
+
+  function stop() {
+    abortRef.current?.abort();
   }
 
   async function sendFeedback(index: number, value: 1 | -1) {
@@ -214,13 +299,42 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
           )}
 
           {exchanges.map((ex, i) => (
-            <div key={ex.id ?? `novo-${i}`} className="space-y-2">
+            <div key={ex.id ?? `novo-${ex.uid ?? i}`} className="space-y-2">
               <p className="text-sm font-medium bg-gray-50 rounded-lg px-3 py-2">{ex.question}</p>
-              {ex.loading && <p className="text-xs text-gray-400 px-1">Pensando…</p>}
-              {ex.error && <p className="text-xs text-rose-600 px-1">{ex.error}</p>}
+              {(ex.loading || ex.reconnecting) && (
+                <p role="status" className="text-xs text-gray-500 px-1">
+                  {ex.reconnecting ? "Conexão interrompida. Reconectando…" : "Pensando…"}
+                </p>
+              )}
+              {ex.error && (
+                <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                  <span>{ex.answer ? `${ex.error} A resposta acima ficou incompleta.` : ex.error}</span>
+                  {ex.uid !== undefined && (
+                    <button
+                      type="button"
+                      onClick={() => ask(ex.question, ex.uid)}
+                      disabled={busy}
+                      className="shrink-0 font-medium underline hover:no-underline disabled:opacity-50"
+                    >
+                      Tentar de novo
+                    </button>
+                  )}
+                </div>
+              )}
+              {ex.stopped && (
+                <p role="status" className="text-xs text-gray-500 px-1">
+                  Resposta interrompida por você.{" "}
+                  {ex.uid !== undefined && (
+                    <button type="button" onClick={() => ask(ex.question, ex.uid)} disabled={busy} className="text-indigo-600 hover:underline disabled:opacity-50">
+                      Perguntar de novo
+                    </button>
+                  )}
+                </p>
+              )}
               {ex.answer !== undefined && (
-                <div className="text-sm text-gray-700 bg-white border border-gray-200 rounded-lg px-3 py-2.5">
+                <div aria-busy={ex.streaming} className="text-sm text-gray-700 bg-white border border-gray-200 rounded-lg px-3 py-2.5">
                   <AnswerText text={ex.answer} />
+                  {ex.streaming && <span aria-hidden="true" className="inline-block h-3.5 w-1.5 ml-0.5 align-middle bg-indigo-500 animate-pulse" />}
                   {ex.citations && ex.citations.length > 0 && (
                     <div className="mt-3 pt-3 border-t border-gray-100 flex flex-wrap gap-1.5">
                       {ex.citations.map((c) => (
@@ -275,6 +389,15 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
               placeholder="Pergunte algo sobre clientes, catálogo, ativação…"
               className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            {busy ? (
+              <button
+                type="button"
+                onClick={stop}
+                className="px-3 py-2 text-sm rounded-lg border border-gray-300 text-gray-700 font-medium hover:bg-gray-50 inline-flex items-center gap-1.5"
+              >
+                <IconStop className="h-3.5 w-3.5" /> Parar
+              </button>
+            ) : (
             <button
               type="submit"
               disabled={!question.trim()}
@@ -282,6 +405,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
             >
               Enviar
             </button>
+            )}
           </div>
           {exchanges.length > 0 && (
             <button type="button" onClick={clearHistory} className="text-[11px] text-gray-400 hover:text-rose-600">
