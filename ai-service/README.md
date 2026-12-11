@@ -86,7 +86,8 @@ cada execução com as migrações de `backend/migrations`.
 
 - `GET /health` — `{ ok, configured, checks.database, index }` (503 se o banco não responde)
 - `POST /ask` — `{ question, history? }` → `{ answer, sources_used, citations, ai_configured }`
+- `POST /ask/stream` — mesma entrada, resposta em SSE: `meta` (fontes/citações), `token` (`{ text }`, vários) e `done` (mesmo payload do `/ask`); falha vira `error`. Sem `ANTHROPIC_API_KEY` o texto inteiro sai num único `token`. O backend expõe como `POST /api/assistant/ask/stream` (autenticado) e grava o histórico só no `done`.
 - `POST /reindex?full=false` — `{ mode, chunks_indexed, updated, removed, by_type, ... }`
 
-`/ask` e `/reindex` exigem o cabeçalho `X-Service-Token` quando `SERVICE_TOKEN` está
+`/ask`, `/ask/stream` e `/reindex` exigem o cabeçalho `X-Service-Token` quando `SERVICE_TOKEN` está
 definido (obrigatório com `APP_ENV=production`).

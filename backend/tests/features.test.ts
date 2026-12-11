@@ -1,9 +1,13 @@
 import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+import http from "http";
+import { AddressInfo } from "net";
+import { PassThrough } from "stream";
 import request from "supertest";
 import { app } from "../src/app";
 import { pool } from "../src/db";
 import { aiClient } from "../src/modules/assistant/aiClient";
 import { computeScorecard } from "../src/modules/knowledge/scorecard";
+import { formatSse } from "../src/lib/sse";
 import { resetDb, createUser, authHeader, createClient, createKnowledgeItem, createCategory } from "./helpers";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -440,4 +444,170 @@ describe("Assistente: histórico, feedback e falhas do serviço de IA", () => {
 
 afterAll(async () => {
   await pool.end();
+});
+
+
+describe("Assistente: resposta em streaming (SSE)", () => {
+  beforeEach(async () => {
+    await resetDb();
+    vi.restoreAllMocks();
+  });
+
+  const citations = [{ type: "cliente", id: "1", label: "CREA", path: "/clientes/1" }];
+  const meta = { sources_used: ["clientes"], citations, ai_configured: true };
+  const done = { answer: "O CREA está em risco.", ...meta };
+
+  /** Simula o corpo SSE do ai-service como um stream de Node. */
+  function fakeUpstream(frames: string[]) {
+    const stream = new PassThrough();
+    for (const frame of frames) stream.write(frame);
+    return stream;
+  }
+  const happyFrames = () => [
+    formatSse("meta", meta),
+    formatSse("token", { text: "O CREA " }),
+    formatSse("token", { text: "está em risco." }),
+    formatSse("done", done),
+  ];
+
+  function parseEvents(body: string) {
+    return body
+      .trim()
+      .split("\n\n")
+      .map((block) => {
+        const [eventLine, dataLine] = block.split("\n");
+        return { event: eventLine.replace("event: ", ""), data: JSON.parse(dataLine.replace("data: ", "")) };
+      });
+  }
+
+  async function streamRequest(token: string, question: string) {
+    return new Promise<{ status: number; type: string; body: string }>((resolve, reject) => {
+      const server = app.listen(0, () => {
+        const { port } = server.address() as AddressInfo;
+        const req = http.request(
+          { port, method: "POST", path: "/api/assistant/ask/stream", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` } },
+          (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (c) => (body += c));
+            res.on("end", () => {
+              server.close();
+              resolve({ status: res.statusCode!, type: String(res.headers["content-type"]), body });
+            });
+          }
+        );
+        req.on("error", (e) => { server.close(); reject(e); });
+        req.end(JSON.stringify({ question }));
+      });
+    });
+  }
+  const tokenOf = (user: Awaited<ReturnType<typeof createUser>>) => authHeader(user).Authorization.replace("Bearer ", "");
+
+  it("exige login", async () => {
+    const res = await request(app).post("/api/assistant/ask/stream").send({ question: "oi" });
+    expect(res.status).toBe(401);
+  });
+
+  it("repassa meta e tokens, grava o histórico no fim e devolve o interactionId", async () => {
+    const dev = await createUser("dev");
+    const post = vi.spyOn(aiClient, "post").mockResolvedValue({ data: (() => { const s = fakeUpstream(happyFrames()); s.end(); return s; })() } as any);
+
+    const res = await streamRequest(tokenOf(dev), "Quem está em risco?");
+    expect(res.status).toBe(200);
+    expect(res.type).toMatch(/text\/event-stream/);
+    expect(post.mock.calls[0][0]).toBe("/ask/stream");
+    expect(post.mock.calls[0][1]).toEqual({ question: "Quem está em risco?", history: [] });
+
+    const events = parseEvents(res.body);
+    expect(events.map((e) => e.event)).toEqual(["meta", "token", "token", "done"]);
+    expect(events[3].data.answer).toBe("O CREA está em risco.");
+    expect(events[3].data.interactionId).toBeTruthy();
+
+    const saved = await pool.query(`SELECT question, answer, ai_configured FROM assistant_interactions`);
+    expect(saved.rows).toEqual([{ question: "Quem está em risco?", answer: "O CREA está em risco.", ai_configured: true }]);
+  });
+
+  it("modo sem chave (resposta de uma vez) também funciona e é gravado", async () => {
+    const dev = await createUser("dev");
+    const body = { ...done, ai_configured: false };
+    const upstream = fakeUpstream([formatSse("meta", { ...meta, ai_configured: false }), formatSse("token", { text: body.answer }), formatSse("done", body)]);
+    upstream.end();
+    vi.spyOn(aiClient, "post").mockResolvedValue({ data: upstream } as any);
+
+    const res = await streamRequest(tokenOf(dev), "Pergunta");
+    expect(parseEvents(res.body).map((e) => e.event)).toEqual(["meta", "token", "done"]);
+    expect((await pool.query(`SELECT ai_configured FROM assistant_interactions`)).rows).toEqual([{ ai_configured: false }]);
+  });
+
+  it("erro do provedor no meio do stream vira evento error e nada é gravado", async () => {
+    const dev = await createUser("dev");
+    const upstream = fakeUpstream([formatSse("meta", meta), formatSse("token", { text: "parcial" }), formatSse("error", { error: "Falha ao gerar a resposta do assistente" })]);
+    upstream.end();
+    vi.spyOn(aiClient, "post").mockResolvedValue({ data: upstream } as any);
+
+    const res = await streamRequest(tokenOf(dev), "Pergunta");
+    expect(res.status).toBe(200);
+    expect(parseEvents(res.body).map((e) => e.event)).toEqual(["meta", "token", "error"]);
+    expect((await pool.query(`SELECT 1 FROM assistant_interactions`)).rows).toHaveLength(0);
+  });
+
+  it("stream que acaba sem evento done é reportado como erro", async () => {
+    const dev = await createUser("dev");
+    const upstream = fakeUpstream([formatSse("meta", meta), formatSse("token", { text: "parcial" })]);
+    upstream.end();
+    vi.spyOn(aiClient, "post").mockResolvedValue({ data: upstream } as any);
+
+    const res = await streamRequest(tokenOf(dev), "Pergunta");
+    const events = parseEvents(res.body);
+    expect(events[events.length - 1].event).toBe("error");
+    expect((await pool.query(`SELECT 1 FROM assistant_interactions`)).rows).toHaveLength(0);
+  });
+
+  it("ai-service fora do ar vira 503 antes de abrir o stream", async () => {
+    const dev = await createUser("dev");
+    vi.spyOn(aiClient, "post").mockRejectedValue(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
+    const res = await request(app).post("/api/assistant/ask/stream").set(authHeader(dev)).send({ question: "Oi" });
+    expect(res.status).toBe(503);
+    expect(res.body.error).toMatch(/Serviço de IA indisponível/);
+  });
+
+  it("pergunta vazia é recusada antes de chamar o serviço de IA", async () => {
+    const dev = await createUser("dev");
+    const post = vi.spyOn(aiClient, "post");
+    const res = await request(app).post("/api/assistant/ask/stream").set(authHeader(dev)).send({ question: "  " });
+    expect(res.status).toBe(400);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("cliente que cancela interrompe a chamada ao ai-service e nada é gravado", async () => {
+    const dev = await createUser("dev");
+    const upstream = fakeUpstream([formatSse("meta", meta), formatSse("token", { text: "O CREA " })]); // nunca termina
+    let signal: AbortSignal | undefined;
+    vi.spyOn(aiClient, "post").mockImplementation(async (_url: string, _body: any, cfg: any) => {
+      signal = cfg.signal;
+      return { data: upstream } as any;
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const server = app.listen(0, () => {
+        const { port } = server.address() as AddressInfo;
+        const req = http.request(
+          { port, method: "POST", path: "/api/assistant/ask/stream", headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenOf(dev)}` } },
+          (res) => {
+            res.once("data", () => {
+              req.destroy(); // cancelamento no meio da resposta
+              setTimeout(() => { server.close(); resolve(); }, 150);
+            });
+          }
+        );
+        req.on("error", () => {}); // o destroy gera ECONNRESET esperado
+        req.on("close", () => {});
+        req.end(JSON.stringify({ question: "Pergunta" }));
+        setTimeout(() => reject(new Error("timeout")), 5000).unref();
+      });
+    });
+
+    expect(signal?.aborted).toBe(true);
+    expect((await pool.query(`SELECT 1 FROM assistant_interactions`)).rows).toHaveLength(0);
+  });
 });

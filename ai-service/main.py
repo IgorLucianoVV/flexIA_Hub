@@ -1,4 +1,5 @@
 import hmac
+import json
 import logging
 import threading
 import time
@@ -8,7 +9,7 @@ from typing import List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from config import settings
@@ -120,6 +121,35 @@ def ask(req: AskRequest):
     if not question:
         raise HTTPException(status_code=400, detail="question é obrigatório")
     return agent_graph.ask(question, [turn.model_dump() for turn in req.history])
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+@app.post("/ask/stream", dependencies=[Depends(require_service_token)])
+def ask_stream(req: AskRequest):
+    """Mesma pergunta do /ask, mas a resposta sai por SSE: `meta` (fontes), vários `token`
+    e `done` (payload final). Falha do provedor no meio vira um evento `error` — o status
+    HTTP já foi enviado (200) quando o stream começa."""
+    question = req.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="question é obrigatório")
+    history = [turn.model_dump() for turn in req.history]
+
+    def events():
+        try:
+            for item in agent_graph.ask_stream(question, history):
+                yield _sse(item["event"], item["data"])
+        except Exception:  # noqa: BLE001
+            logger.exception("Falha durante o streaming da resposta")
+            yield _sse("error", {"error": "Falha ao gerar a resposta do assistente"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/reindex", dependencies=[Depends(require_service_token)])
