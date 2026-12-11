@@ -115,7 +115,7 @@ Na página de cada item, a aba **Documentação e anexos** reúne o material que
 - **Configuração validada na subida** (`backend/src/config.ts`): variável obrigatória ausente ou inválida derruba o processo com mensagem clara. `JWT_SECRET` não tem valor padrão.
 - **Entrada validada com zod** em todas as rotas de escrita; SQL sempre parametrizado; cabeçalhos de segurança (`helmet`); CORS restrito por `CORS_ORIGINS`.
 - **Backend ↔ serviço de IA** autenticados por um segredo compartilhado (`AI_SERVICE_TOKEN` / `SERVICE_TOKEN`), obrigatório em produção.
-- **Recuperação de senha:** ainda não há provedor de email. Em desenvolvimento, o token de redefinição volta na resposta da API; em produção isso fica desligado por padrão (`EXPOSE_RESET_TOKEN`), e sem email o fluxo não entrega o token — conectar um provedor de email é o próximo passo dessa parte.
+- **Recuperação de senha:** com `EMAIL_PROVIDER` configurado, o link de redefinição só sai por email (fila assíncrona com retry) e o token nunca vai na resposta da API. Sem provedor (padrão, até o board escolher um real), em desenvolvimento o token volta na resposta e em produção o fluxo não entrega o token (`EXPOSE_RESET_TOKEN`). Detalhes e variáveis em `docs/EMAIL.md`.
 
 ### Permissões por papel
 

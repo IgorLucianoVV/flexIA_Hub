@@ -49,7 +49,8 @@ depois da implementação. O desenho das soluções está em `ARQUITETURA.md`.
 | Fórum: reações, markdown, anexos | ⏳ |
 | Assistente: histórico persistido, avaliação das respostas, visão do admin | ✅ |
 | Assistente: resposta em streaming | ⏳ |
-| Notificações por email | ⏳ Depende de provedor de email |
+| Email: abstração de provedor, fila com retry, preferências, templates | ✅ |
+| Email: provedor real (SMTP/SES…) | ⏳ Depende da escolha do board — ver `docs/EMAIL.md` |
 
 ## Próximos passos sugeridos
 
