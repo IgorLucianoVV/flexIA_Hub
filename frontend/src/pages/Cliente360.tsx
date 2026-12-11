@@ -9,6 +9,7 @@ import { Modal } from "../components/Modal";
 import { ProgressBar } from "../components/ProgressBar";
 import { formatDay } from "../lib/format";
 import { IconAlert } from "../components/icons";
+import { ClientContacts } from "../components/ClientContacts";
 
 const TASKS_PAGE_SIZE = 20;
 const SEVERITY_LABELS: Record<string, string> = { baixa: "Baixa", media: "Média", alta: "Alta", critica: "Crítica" };
@@ -290,6 +291,8 @@ export function Cliente360Page() {
           </div>
         )}
       </section>
+
+      {id && <ClientContacts clientId={id} canEdit={canEdit} />}
 
       <section className="bg-white rounded-xl border border-gray-200 p-5">
         <div className="flex items-center justify-between mb-4">
