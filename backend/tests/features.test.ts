@@ -191,6 +191,59 @@ describe("Ativação: templates, progresso derivado e prazos", () => {
     expect(await status()).toBe("em_andamento");
   });
 
+  it("dependências: valida ciclo, mesmo projeto, e o forecast lista etapas bloqueadas e o caminho crítico", async () => {
+    const { analista, project } = await createFromTemplate("2026-01-01");
+    const { rows: arts } = await pool.query(
+      `SELECT a.id, a.name, a.duration_days FROM activation_artifacts a JOIN activation_phases ph ON ph.id = a.phase_id
+        WHERE ph.project_id = $1 ORDER BY ph."order", a.position`,
+      [project.body.id]
+    );
+    // a duração do template é derivada do intervalo entre prazos (3, 4, 3, 7...)
+    expect(arts.slice(0, 4).map((a: any) => a.duration_days)).toEqual([3, 4, 3, 7]);
+    const [kickoff, requisitos, escopo] = arts;
+    const put = (id: string, dependsOn: string[], user = analista) =>
+      request(app).put(`/api/activation/artifacts/${id}/dependencies`).set(authHeader(user)).send({ dependsOn });
+
+    expect((await put(requisitos.id, [kickoff.id])).status).toBe(200);
+    expect((await put(escopo.id, [requisitos.id])).status).toBe(200);
+
+    const cycle = await put(kickoff.id, [escopo.id]);
+    expect(cycle.status).toBe(409);
+    expect(cycle.body.error).toMatch(/circular/);
+    expect((await put(kickoff.id, [kickoff.id])).status).toBe(400);
+    expect((await put(kickoff.id, ["nao-existe"])).status).toBe(400);
+
+    const other = await request(app).post("/api/activation/projects").set(authHeader(analista))
+      .send({ name: "Outro", clientId: project.body.client_id, templateId: project.body.template_id });
+    const { rows: foreign } = await pool.query(
+      `SELECT a.id FROM activation_artifacts a JOIN activation_phases ph ON ph.id = a.phase_id WHERE ph.project_id = $1 LIMIT 1`,
+      [other.body.id]
+    );
+    expect((await put(escopo.id, [foreign[0].id])).status).toBe(400); // de outro projeto
+
+    const dev = await createUser("dev");
+    expect((await put(escopo.id, [], dev)).status).toBe(403);
+
+    const edges = await request(app).get(`/api/activation/projects/${project.body.id}/dependencies`).set(authHeader(analista));
+    expect(edges.body).toHaveLength(2);
+
+    const forecast = await request(app).get(`/api/activation/projects/${project.body.id}/forecast`).set(authHeader(analista));
+    expect(forecast.status).toBe(200);
+    expect(forecast.body.blocked.map((b: any) => b.id).sort()).toEqual([requisitos.id, escopo.id].sort());
+    expect(forecast.body.criticalPath.length).toBeGreaterThan(0);
+    expect(forecast.body.forecastEnd).toBeTruthy();
+
+    // concluir o kickoff libera "requisitos"
+    await request(app).patch(`/api/activation/artifacts/${kickoff.id}`).set(authHeader(analista)).send({ status: "concluido" });
+    const after = await request(app).get(`/api/activation/projects/${project.body.id}/forecast`).set(authHeader(analista));
+    expect(after.body.blocked.map((b: any) => b.id)).toEqual([escopo.id]);
+
+    // remover dependências
+    expect((await put(escopo.id, [])).status).toBe(200);
+    const none = await request(app).get(`/api/activation/projects/${project.body.id}/forecast`).set(authHeader(analista));
+    expect(none.body.blocked).toEqual([]);
+  });
+
   it("lista é paginada e o filtro 'atrasado' pega prazo vencido mesmo sem ninguém marcar", async () => {
     const analista = await createUser("analista_ativacao");
     const client = await createClient();

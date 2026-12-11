@@ -1,12 +1,13 @@
 import { Router } from "express";
 import { z } from "zod";
 import { pool, withTransaction } from "../../db";
-import { badRequest, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
 import { escapeLike, id, optionalDate, optionalId, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, requireAuth, requireRole } from "../auth/middleware";
 import { recalculateClientHealth } from "../clients/healthScore";
+import { computeForecast, wouldCreateCycle, type ScheduleEdge } from "./schedule";
 
 export const activationRouter = Router();
 activationRouter.use(requireAuth);
@@ -30,6 +31,8 @@ const templatePhases = z
             name: text(160, "nome do artefato"),
             type: z.enum(ARTIFACT_TYPES).optional(),
             dueOffsetDays: z.number().int().min(0).max(3650).optional(),
+            // Sem `durationDays`, a duração é a distância até o artefato anterior (ver ARQUITETURA.md).
+            durationDays: z.number().int().min(0).max(3650).optional(),
           })
         )
         .max(50)
@@ -70,6 +73,11 @@ const createArtifactSchema = z.object({
   type: z.enum(ARTIFACT_TYPES).optional(),
   responsible: optionalText(120),
   dueDate: optionalDate,
+  durationDays: z.number().int().min(0).max(3650).optional(),
+});
+
+const setDependenciesSchema = z.object({
+  dependsOn: z.array(id).max(50, "no máximo 50 dependências por artefato"),
 });
 
 const updateArtifactSchema = z
@@ -77,6 +85,7 @@ const updateArtifactSchema = z
     status: z.enum(ARTIFACT_STATUSES, { error: `status deve ser um de: ${ARTIFACT_STATUSES.join(", ")}` }).optional(),
     responsible: z.union([z.string().trim().max(120), z.null()]).optional(),
     dueDate: z.union([z.string(), z.null()]).optional(),
+    durationDays: z.union([z.number().int().min(0).max(3650), z.null()]).optional(),
   })
   .refine((v) => Object.keys(v).length > 0, "informe ao menos um campo para atualizar");
 
@@ -323,6 +332,7 @@ activationRouter.post("/projects", requireRole(...PLANNERS), async (req: AuthedR
       [body.name, body.clientId, body.ownerName ?? null, startDate, targetDate, body.status ?? null, template?.id ?? null]
     );
     const created = rows[0];
+    let previousOffset = 0;
     if (template) {
       for (const [order, phase] of template.phases.entries()) {
         const phaseResult = await client.query(
@@ -332,10 +342,15 @@ activationRouter.post("/projects", requireRole(...PLANNERS), async (req: AuthedR
         for (const [position, artifact] of phase.artifacts.entries()) {
           const dueDate =
             startDate && artifact.dueOffsetDays !== undefined ? addDays(startDate, artifact.dueOffsetDays) : null;
+          // Duração: a do template ou, na falta dela, o intervalo entre o prazo deste artefato e o do anterior.
+          const offset = artifact.dueOffsetDays;
+          const durationDays =
+            artifact.durationDays ?? (offset !== undefined ? Math.max(1, offset - previousOffset) : null);
+          if (offset !== undefined) previousOffset = offset;
           await client.query(
-            `INSERT INTO activation_artifacts (name, type, responsible, due_date, phase_id, position)
-             VALUES ($1,$2,$3,$4,$5,$6)`,
-            [artifact.name, artifact.type ?? null, body.ownerName ?? null, dueDate, phaseResult.rows[0].id, position]
+            `INSERT INTO activation_artifacts (name, type, responsible, due_date, duration_days, phase_id, position)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [artifact.name, artifact.type ?? null, body.ownerName ?? null, dueDate, durationDays, phaseResult.rows[0].id, position]
           );
         }
       }
@@ -437,10 +452,10 @@ activationRouter.post("/phases/:phaseId/artifacts", requireRole(...PLANNERS), as
 
   const body = parse(createArtifactSchema, req.body);
   const { rows } = await pool.query(
-    `INSERT INTO activation_artifacts (name, type, responsible, due_date, phase_id, position)
-     VALUES ($1,$2,$3,$4,$5, (SELECT COALESCE(MAX(position) + 1, 0) FROM activation_artifacts WHERE phase_id = $5))
+    `INSERT INTO activation_artifacts (name, type, responsible, due_date, duration_days, phase_id, position)
+     VALUES ($1,$2,$3,$4,$5,$6, (SELECT COALESCE(MAX(position) + 1, 0) FROM activation_artifacts WHERE phase_id = $6))
      RETURNING *`,
-    [body.name, body.type ?? null, body.responsible ?? null, body.dueDate ?? null, phaseId]
+    [body.name, body.type ?? null, body.responsible ?? null, body.dueDate ?? null, body.durationDays ?? null, phaseId]
   );
   await syncProjectProgress(phase.project_id);
   await publish({
@@ -465,6 +480,7 @@ activationRouter.patch("/artifacts/:id", requireRole(...EXECUTORS), async (req: 
   }
   if (body.responsible !== undefined) columns.responsible = body.responsible || null;
   if (body.dueDate !== undefined) columns.due_date = body.dueDate || null;
+  if (body.durationDays !== undefined) columns.duration_days = body.durationDays;
   const names = Object.keys(columns);
 
   const { rows } = await pool.query(
@@ -505,4 +521,134 @@ activationRouter.patch("/artifacts/:id", requireRole(...EXECUTORS), async (req: 
   }
 
   res.json(artifact);
+});
+
+/** Artefatos (com a fase) e dependências de um projeto, no formato que `computeForecast` espera. */
+async function loadSchedule(projectId: string) {
+  const [artifacts, edges] = await Promise.all([
+    pool.query(
+      `SELECT a.id, a.name, a.status, a.duration_days,
+              to_char(a.due_date, 'YYYY-MM-DD') AS due_date,
+              to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS completed_at
+         FROM activation_artifacts a JOIN activation_phases ph ON ph.id = a.phase_id
+        WHERE ph.project_id = $1
+        ORDER BY ph."order", a.position, a.created_at, a.id`,
+      [projectId]
+    ),
+    pool.query(
+      `SELECT d.artifact_id, d.depends_on_id
+         FROM activation_artifact_dependencies d
+         JOIN activation_artifacts a ON a.id = d.artifact_id
+         JOIN activation_phases ph ON ph.id = a.phase_id
+        WHERE ph.project_id = $1`,
+      [projectId]
+    ),
+  ]);
+  return {
+    artifacts: artifacts.rows.map((r) => ({
+      id: r.id as string,
+      name: r.name as string,
+      status: r.status as string,
+      durationDays: r.duration_days as number | null,
+      dueDate: r.due_date as string | null,
+      completedAt: r.completed_at as string | null,
+    })),
+    edges: edges.rows.map((r): ScheduleEdge => ({ artifactId: r.artifact_id, dependsOnId: r.depends_on_id })),
+  };
+}
+
+// GET /api/activation/projects/:id/dependencies — arestas "artefato depende de ..." do projeto
+activationRouter.get("/projects/:id/dependencies", async (req, res) => {
+  const projectId = param(req.params.id);
+  await findProjectOr404(projectId);
+  const { edges } = await loadSchedule(projectId);
+  res.json(edges.map((e) => ({ artifactId: e.artifactId, dependsOnId: e.dependsOnId })));
+});
+
+// PUT /api/activation/artifacts/:id/dependencies { dependsOn: [artifactId, ...] }
+// Substitui o conjunto de dependências do artefato. Todas precisam ser do mesmo projeto e o
+// resultado não pode ter ciclo (409). Lista vazia remove todas.
+activationRouter.put("/artifacts/:id/dependencies", requireRole(...PLANNERS), async (req: AuthedRequest, res) => {
+  const artifactId = param(req.params.id);
+  const body = parse(setDependenciesSchema, req.body);
+  const dependsOn = [...new Set(body.dependsOn)];
+
+  const owner = await pool.query(
+    `SELECT a.name, ph.project_id, p.name AS project_name
+       FROM activation_artifacts a
+       JOIN activation_phases ph ON ph.id = a.phase_id
+       JOIN activation_projects p ON p.id = ph.project_id
+      WHERE a.id = $1`,
+    [artifactId]
+  );
+  const artifact = owner.rows[0];
+  if (!artifact) throw notFound("Artefato não encontrado");
+  if (dependsOn.includes(artifactId)) throw badRequest("Um artefato não pode depender de si mesmo");
+
+  await withTransaction(async (client) => {
+    // Trava o projeto: duas edições simultâneas não podem, juntas, fechar um ciclo.
+    await client.query(`SELECT 1 FROM activation_projects WHERE id = $1 FOR UPDATE`, [artifact.project_id]);
+
+    const projectArtifacts = await client.query(
+      `SELECT a.id FROM activation_artifacts a JOIN activation_phases ph ON ph.id = a.phase_id WHERE ph.project_id = $1`,
+      [artifact.project_id]
+    );
+    const inProject = new Set<string>(projectArtifacts.rows.map((r) => r.id));
+    const foreign = dependsOn.filter((d) => !inProject.has(d));
+    if (foreign.length) throw badRequest("Todas as dependências precisam ser artefatos do mesmo projeto", { ids: foreign });
+
+    const current = await client.query(
+      `SELECT d.artifact_id, d.depends_on_id FROM activation_artifact_dependencies d
+        WHERE d.artifact_id = ANY($1)`,
+      [[...inProject]]
+    );
+    // Parte do grafo sem as dependências antigas deste artefato e valida as novas uma a uma.
+    let edges: ScheduleEdge[] = current.rows
+      .filter((r) => r.artifact_id !== artifactId)
+      .map((r) => ({ artifactId: r.artifact_id, dependsOnId: r.depends_on_id }));
+    for (const dep of dependsOn) {
+      if (wouldCreateCycle(edges, artifactId, dep)) {
+        throw conflict("Dependência circular: o artefato escolhido já depende (direta ou indiretamente) deste");
+      }
+      edges = [...edges, { artifactId, dependsOnId: dep }];
+    }
+
+    await client.query(`DELETE FROM activation_artifact_dependencies WHERE artifact_id = $1`, [artifactId]);
+    for (const dep of dependsOn) {
+      await client.query(`INSERT INTO activation_artifact_dependencies (artifact_id, depends_on_id) VALUES ($1,$2)`, [
+        artifactId,
+        dep,
+      ]);
+    }
+  });
+
+  await publish({
+    type: "activation.dependencies.updated",
+    actor: actorOf(req),
+    entityType: "activation_project",
+    entityId: artifact.project_id,
+    summary: `Atualizou as dependências do artefato "${artifact.name}" no projeto "${artifact.project_name}" (${dependsOn.length})`,
+    metadata: { artifactId, dependsOn },
+    contentChanged: false,
+  });
+  res.json({ artifactId, dependsOn });
+});
+
+// GET /api/activation/projects/:id/forecast — previsão de término, caminho crítico e etapas bloqueadas
+activationRouter.get("/projects/:id/forecast", async (req, res) => {
+  const projectId = param(req.params.id);
+  const project = await findProjectOr404(projectId);
+  const { artifacts, edges } = await loadSchedule(projectId);
+  const forecast = computeForecast({
+    artifacts,
+    edges,
+    today: new Date().toISOString().slice(0, 10),
+    projectStart: project.start_date ? String(project.start_date).slice(0, 10) : null,
+    targetDate: project.target_date ? String(project.target_date).slice(0, 10) : null,
+  });
+  res.json({
+    projectId,
+    ...forecast,
+    blocked: forecast.items.filter((i) => i.blocked),
+  });
 });
