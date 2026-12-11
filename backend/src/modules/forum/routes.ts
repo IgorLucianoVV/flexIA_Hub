@@ -6,9 +6,12 @@ import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
 import { escapeLike, id, optionalId, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, AuthUser, requireAuth, requireRole } from "../auth/middleware";
+import { deleteStoredFiles, forumEngagementRouter, storageKeysOf } from "./engagement";
 
 export const forumRouter = Router();
 forumRouter.use(requireAuth);
+// Reações e anexos (GFL-7): /threads/:id/reactions, /threads/:id/attachments, …
+forumRouter.use("/threads", forumEngagementRouter);
 
 const categorySchema = z.object({
   slug: z
@@ -48,7 +51,10 @@ const THREAD_SELECT = `
   SELECT t.*, u.name AS author_name, u.role AS author_role,
          cat.slug AS category_slug, cat.name AS category_name,
          cl.name AS client_name, ki.name AS knowledge_item_name,
-         (SELECT COUNT(*) FROM forum_replies r WHERE r.thread_id = t.id) AS reply_count
+         (SELECT COUNT(*) FROM forum_replies r WHERE r.thread_id = t.id) AS reply_count,
+         (SELECT COALESCE(json_object_agg(x.type, x.n), '{}'::json)
+            FROM (SELECT type, COUNT(*)::int AS n FROM forum_reactions WHERE thread_id = t.id GROUP BY type) x) AS reactions,
+         (SELECT COUNT(*)::int FROM forum_attachments fa WHERE fa.thread_id = t.id AND fa.reply_id IS NULL) AS attachment_count
     FROM forum_threads t
     JOIN users u ON u.id = t.author_id
     JOIN forum_categories cat ON cat.id = t.category_id
@@ -149,21 +155,44 @@ forumRouter.get("/threads", async (req, res) => {
 });
 
 // GET /api/forum/threads/:id - tópico + respostas
-forumRouter.get("/threads/:id", async (req, res) => {
+forumRouter.get("/threads/:id", async (req: AuthedRequest, res) => {
   const threadId = param(req.params.id);
   const threadResult = await pool.query(`${THREAD_SELECT} WHERE t.id = $1`, [threadId]);
   const thread = threadResult.rows[0];
   if (!thread) throw notFound("Tópico não encontrado");
 
   const repliesResult = await pool.query(
-    `SELECT r.*, u.name AS author_name, u.role AS author_role
+    `SELECT r.*, u.name AS author_name, u.role AS author_role,
+            (SELECT COALESCE(json_object_agg(x.type, x.n), '{}'::json)
+               FROM (SELECT type, COUNT(*)::int AS n FROM forum_reactions WHERE reply_id = r.id GROUP BY type) x) AS reactions
      FROM forum_replies r
      JOIN users u ON u.id = r.author_id
      WHERE r.thread_id = $1
      ORDER BY r.created_at ASC`,
     [threadId]
   );
-  res.json({ thread, replies: repliesResult.rows });
+  // Reações da própria pessoa (para destacar os botões) e os anexos de cada item.
+  const [mine, attachments] = await Promise.all([
+    pool.query(`SELECT thread_id, reply_id, type FROM forum_reactions r
+                 WHERE user_id = $2 AND (thread_id = $1 OR reply_id IN (SELECT id FROM forum_replies WHERE thread_id = $1))`, [
+      threadId,
+      req.user!.id,
+    ]),
+    pool.query(
+      `SELECT a.id, a.reply_id, a.file_name, a.mime_type, a.size_bytes, a.created_at, a.uploaded_by, u.name AS uploaded_by_name
+         FROM forum_attachments a LEFT JOIN users u ON u.id = a.uploaded_by
+        WHERE a.thread_id = $1 ORDER BY a.created_at ASC`,
+      [threadId]
+    ),
+  ]);
+  const mineFor = (replyId: string | null) =>
+    mine.rows.filter((m) => (replyId ? m.reply_id === replyId : m.thread_id === threadId)).map((m) => m.type);
+  const attachmentsFor = (replyId: string | null) =>
+    attachments.rows.filter((a) => (a.reply_id ?? null) === replyId);
+  res.json({
+    thread: { ...thread, my_reactions: mineFor(null), attachments: attachmentsFor(null) },
+    replies: repliesResult.rows.map((r) => ({ ...r, my_reactions: mineFor(r.id), attachments: attachmentsFor(r.id) })),
+  });
 });
 
 // POST /api/forum/threads - cria tópico
@@ -244,7 +273,9 @@ forumRouter.delete("/threads/:id", async (req: AuthedRequest, res) => {
     throw forbidden("Só o autor ou um admin pode apagar este tópico");
   }
 
+  const fileKeys = await storageKeysOf({ threadId });
   await pool.query(`DELETE FROM forum_threads WHERE id = $1`, [threadId]);
+  await deleteStoredFiles(fileKeys);
   await publish({
     type: "forum.thread.deleted",
     actor: actorOf(req),
@@ -341,7 +372,9 @@ forumRouter.delete("/threads/:threadId/replies/:replyId", async (req: AuthedRequ
     throw forbidden("Só o autor ou um admin pode apagar esta resposta");
   }
 
+  const fileKeys = await storageKeysOf({ replyId });
   await pool.query(`DELETE FROM forum_replies WHERE id = $1`, [replyId]);
+  await deleteStoredFiles(fileKeys);
   await publish({
     type: "forum.reply.deleted",
     actor: actorOf(req),
