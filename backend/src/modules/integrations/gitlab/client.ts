@@ -1,7 +1,9 @@
-import axios from "axios";
+import type { AxiosInstance } from "axios";
 import { config } from "../../../config";
 import { pool } from "../../../db";
 import { HttpError } from "../../../lib/errors";
+import { logger } from "../../../lib/logger";
+import { createGitlabHttp, describeGitlabError, fetchGitlabProjects, GitlabProject } from "./api";
 
 /**
  * Integração real com o GitLab (fonte primária do Catálogo de Conhecimento).
@@ -11,10 +13,11 @@ import { HttpError } from "../../../lib/errors";
  *   GITLAB_TOKEN - Personal/Project Access Token com escopo read_api + read_repository
  *   GITLAB_GROUP - namespace/grupo onde estão os repositórios de agentes/chatbots/instructions
  *
+ * Opcionais: GITLAB_TIMEOUT_MS, GITLAB_MAX_PAGES, GITLAB_MAX_RETRIES (veja config.ts).
  * Enquanto essas variáveis não estiverem configuradas, o endpoint de sync
  * retorna instruções em vez de falhar silenciosamente.
  */
-export async function syncGitlabCatalog() {
+export async function syncGitlabCatalog(deps: { http?: AxiosInstance; sleep?: (ms: number) => Promise<void> } = {}) {
   const { url: GITLAB_URL, token: GITLAB_TOKEN, group: GITLAB_GROUP } = config.gitlab;
 
   if (!GITLAB_URL || !GITLAB_TOKEN) {
@@ -27,30 +30,27 @@ export async function syncGitlabCatalog() {
     };
   }
 
-  const api = axios.create({
-    baseURL: `${GITLAB_URL.replace(/\/$/, "")}/api/v4`,
-    headers: { "PRIVATE-TOKEN": GITLAB_TOKEN },
-    timeout: 30_000,
-  });
-
-  const projectsUrl = GITLAB_GROUP
-    ? `/groups/${encodeURIComponent(GITLAB_GROUP)}/projects`
-    : `/projects`;
-
-  let projects: any[];
+  let projects: GitlabProject[];
   try {
-    const { data } = await api.get(projectsUrl, {
-      params: { per_page: 100, include_subgroups: true, membership: true },
-    });
-    projects = data;
-  } catch (err: any) {
-    // Falha do GitLab (token inválido, grupo inexistente, rede) não é erro interno do Hub:
-    // responde 502 com o motivo, em vez de um 500 genérico.
-    const status = err.response?.status;
-    throw new HttpError(
-      502,
-      `Não foi possível consultar o GitLab${status ? ` (HTTP ${status})` : ""}: ${err.response?.data?.message ?? err.message}`
+    projects = await fetchGitlabProjects(
+      deps.http ?? createGitlabHttp({ url: GITLAB_URL, token: GITLAB_TOKEN, timeoutMs: config.gitlab.timeoutMs }),
+      {
+        group: GITLAB_GROUP || undefined,
+        maxPages: config.gitlab.maxPages,
+        maxRetries: config.gitlab.maxRetries,
+        retryBaseMs: 1000,
+        sleep: deps.sleep,
+      },
+      GITLAB_TOKEN
     );
+  } catch (err) {
+    // Falha do GitLab (token inválido, grupo inexistente, rede) não é erro interno do Hub:
+    // responde 502 com o motivo (sem o token), em vez de um 500 genérico.
+    if (err instanceof HttpError) {
+      logger.warn({ status: err.status }, `GitLab: ${err.message}`);
+      throw err;
+    }
+    throw new HttpError(502, `Não foi possível consultar o GitLab: ${describeGitlabError(err, GITLAB_TOKEN)}`);
   }
 
   let created = 0;

@@ -163,10 +163,21 @@ Detalhes em `ai-service/README.md`. Em resumo:
 3. Mapeie cliente↔ClickUp em `client_clickup_mappings` (o seed cria mapeamentos por **tag** para os 5 clientes identificados).
 4. Clique em "Sincronizar agora" na página do cliente (ou `POST /api/integrations/clickup/sync`).
 
-### GitLab (aguardando credenciais)
-1. Gere um token com escopo `read_api` + `read_repository` e preencha `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_GROUP`.
-2. Clique em "Sincronizar com o GitLab" no Catálogo.
-3. A classificação por tipo é uma heurística de nome/tópicos — ajuste `inferKnowledgeType()` em `backend/src/modules/integrations/gitlab/client.ts` ao padrão real de nomenclatura.
+### GitLab
+Variáveis (em `backend/.env`, validadas em `backend/src/config.ts`):
+
+| Variável | Obrigatória | Descrição |
+|---|---|---|
+| `GITLAB_URL` | sim, para sincronizar | URL http(s) do GitLab, sem credenciais embutidas (ex.: `https://gitlab.suaempresa.com`) |
+| `GITLAB_TOKEN` | sim, para sincronizar | Personal/Project/Group Access Token. Permissão mínima: **`read_api`** (leitura dos projetos); `read_repository` só se for ler arquivos |
+| `GITLAB_GROUP` | não | Grupo/namespace a sincronizar (inclui subgrupos). Vazio = todos os projetos que o token enxerga |
+| `GITLAB_TIMEOUT_MS` | não | Timeout por requisição (padrão 30000) |
+| `GITLAB_MAX_PAGES` | não | Teto de páginas de 100 projetos (padrão 50) |
+| `GITLAB_MAX_RETRIES` | não | Tentativas extras em 429/5xx/falha de rede, com backoff exponencial e respeito ao `Retry-After` (padrão 3) |
+
+Comportamento: sem `GITLAB_URL`/`GITLAB_TOKEN` o sync responde `synced:false` com instruções (não quebra); `GET /api/integrations/status` mostra `configured`. Erros do GitLab viram HTTP 502 com mensagem clara (401, 403, 404, timeout…) e o token nunca aparece em respostas ou logs. Os testes (`backend/tests/gitlab.test.ts`) usam cliente HTTP mockado e dados fictícios — não acessam o GitLab.
+
+A classificação por tipo é uma heurística de nome/tópicos — ajuste `inferKnowledgeType()` em `backend/src/modules/integrations/gitlab/client.ts` ao padrão real de nomenclatura.
 
 O rodapé do menu mostra quais integrações estão configuradas (lido de `GET /api/integrations/status`).
 
@@ -184,7 +195,7 @@ cd frontend   && npm test                 # 21 testes (vitest + Testing Library)
 
 Backend e serviço de IA testam contra um PostgreSQL de verdade, em bancos próprios criados automaticamente com as mesmas migrações de produção — os dados de desenvolvimento nunca são tocados. O CI (`.github/workflows/ci.yml`, GitHub Actions) roda em todo PR e em push na `main`: tipagem e testes do backend, testes do serviço de IA (ambos com `pgvector/pgvector:pg16` como service e `TEST_DATABASE_URL`), e lint, tipagem, testes e build do frontend. Cada job só roda se os arquivos do seu serviço mudaram (o serviço de IA também reage a `backend/migrations/**`); `docker compose build` roda só na `main`. O antigo `.gitlab-ci.yml` foi removido.
 
-O que os testes **não** cobrem: o caminho com `ANTHROPIC_API_KEY` configurada (roteamento e síntese por LLM), as chamadas reais ao ClickUp/GitLab e fluxos de tela de ponta a ponta no navegador (verificados manualmente).
+O que os testes **não** cobrem: o caminho com `ANTHROPIC_API_KEY` configurada (roteamento e síntese por LLM), as chamadas reais ao ClickUp/GitLab (o GitLab é coberto só com HTTP mockado) e fluxos de tela de ponta a ponta no navegador (verificados manualmente).
 
 ## Observabilidade
 
