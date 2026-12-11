@@ -401,3 +401,27 @@ export interface AssistantInsights {
   negative: { id: string; question: string; answer: string; feedback_comment: string | null; created_at: string; user_name: string }[];
   perDay: { date: string; questions: number }[];
 }
+
+export type ContactRole = "decisor" | "tecnico" | "financeiro" | "operacional" | "outro";
+
+export interface ClientContact {
+  id: string;
+  client_id: string;
+  name: string;
+  job_title: string | null;
+  email: string | null;
+  phone: string | null;
+  role: ContactRole;
+  is_primary: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClientContactInput {
+  name: string;
+  jobTitle?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  role: ContactRole;
+  isPrimary: boolean;
+}

@@ -10,6 +10,8 @@ import type {
   Client,
   Client360,
   ClientAlert,
+  ClientContact,
+  ClientContactInput,
   ClientDocument,
   ClickupTask,
   DashboardSummary,
@@ -167,6 +169,12 @@ export const api = {
   resolveClientAlert: (id: string, alertId: string) => post<ClientAlert>(`/clients/${id}/alerts/${alertId}/resolve`),
   createClientDocument: (id: string, data: { title: string; url?: string; category?: string }) =>
     post<ClientDocument>(`/clients/${id}/documents`, data),
+  getClientContacts: (id: string, params?: { q?: string; role?: string; limit?: number; offset?: number }) =>
+    request<Paginated<ClientContact>>(`/clients/${id}/contacts${toQueryString(params)}`),
+  createClientContact: (id: string, data: ClientContactInput) => post<ClientContact>(`/clients/${id}/contacts`, data),
+  updateClientContact: (id: string, contactId: string, data: Partial<ClientContactInput>) =>
+    patch<ClientContact>(`/clients/${id}/contacts/${contactId}`, data),
+  deleteClientContact: (id: string, contactId: string) => del(`/clients/${id}/contacts/${contactId}`),
   syncClickup: () => post<any>("/integrations/clickup/sync"),
 
   // Catálogo de Conhecimento
