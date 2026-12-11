@@ -9,6 +9,7 @@ import { deleteFile, fileExists, openFile, saveFile } from "../../lib/storage";
 import { param, parse } from "../../lib/validate";
 import { actorOf, AuthedRequest, requireRole } from "../auth/middleware";
 import { InvalidTreeError, normalizeDialogTree } from "./dialogTree";
+import { recordUsage } from "./usage";
 import { ACCEPTED_EXTENSIONS, extractFileText, fileTypeFor, sanitizeFileName } from "./files";
 
 /**
@@ -145,6 +146,7 @@ attachmentsRouter.get("/:attachmentId/file", async (req, res) => {
   const type = fileTypeFor(attachment.file_name);
   const inline = type?.inline && req.query.download === undefined;
   const encoded = encodeURIComponent(attachment.file_name);
+  recordUsage([itemId], "download");
   res.setHeader("Content-Type", type?.mime ?? "application/octet-stream");
   res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encoded}`);
   res.setHeader("Content-Length", String(attachment.size_bytes));
