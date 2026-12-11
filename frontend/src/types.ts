@@ -286,6 +286,26 @@ export interface ForumThread {
   created_at: string;
   updated_at: string;
   reply_count: string | number;
+  /** Contagem por tipo de reação (GFL-7). */
+  reactions?: ForumReactionCounts;
+  attachment_count?: number;
+  /** Só no detalhe do tópico. */
+  my_reactions?: ForumReactionType[];
+  attachments?: ForumAttachment[];
+}
+
+export type ForumReactionType = "curtir" | "util";
+export type ForumReactionCounts = Partial<Record<ForumReactionType, number>>;
+
+export interface ForumAttachment {
+  id: string;
+  reply_id?: string | null;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+  uploaded_by?: string | null;
+  uploaded_by_name?: string | null;
 }
 
 export interface ForumReply {
@@ -296,6 +316,9 @@ export interface ForumReply {
   author_name: string;
   author_role: UserRole;
   created_at: string;
+  reactions?: ForumReactionCounts;
+  my_reactions?: ForumReactionType[];
+  attachments?: ForumAttachment[];
 }
 
 // ---------------------------------------------------------------------------
