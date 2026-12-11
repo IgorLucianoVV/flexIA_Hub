@@ -6,11 +6,13 @@ import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
 import { escapeLike, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, requireAuth, requireRole } from "../auth/middleware";
+import { contactsRouter } from "./contacts";
 import { recalculateClientHealth } from "./healthScore";
 
 export const clientsRouter = Router();
 // Todo o módulo exige login: são dados de cliente (documentos, alertas, métricas).
 clientsRouter.use(requireAuth);
+clientsRouter.use("/:id/contacts", contactsRouter);
 
 const CLICKUP_TASKS_FIRST_PAGE = 20;
 const HEALTH_HISTORY_DAYS = 90;
