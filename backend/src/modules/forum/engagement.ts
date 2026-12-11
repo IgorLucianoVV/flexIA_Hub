@@ -57,11 +57,11 @@ async function resolveTarget(threadId: string, replyId: string | null) {
 /** Contagem por tipo e as reações da própria pessoa, do jeito que as listagens devolvem. */
 async function reactionSummary(threadId: string, replyId: string | null, userId: string) {
   const { rows } = await pool.query(
-    `SELECT type, COUNT(*)::int AS count, bool_or(user_id = $3) AS mine
+    `SELECT type, COUNT(*)::int AS count, bool_or(user_id = $2) AS mine
        FROM forum_reactions
-      WHERE ${replyId ? "reply_id = $2" : "thread_id = $1 AND reply_id IS NULL"}
+      WHERE ${replyId ? "reply_id = $1" : "thread_id = $1"}
       GROUP BY type`,
-    [threadId, replyId, userId]
+    [replyId ?? threadId, userId]
   );
   const counts: Record<string, number> = {};
   const mine: string[] = [];

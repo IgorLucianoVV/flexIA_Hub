@@ -30,9 +30,10 @@ const upload = (user: Parameters<typeof authHeader>[0], url: string, name: strin
     .set("X-File-Name", encodeURIComponent(name))
     .send(Buffer.from(data));
 
+afterAll(() => pool.end());
+
 describe("Fórum: reações", () => {
   beforeEach(resetDb);
-  afterAll(() => pool.end());
 
   it("reage uma vez por tipo, é idempotente, remove e aparece nas contagens", async () => {
     const { author, other, threadId, replyId } = await setup();
