@@ -42,6 +42,6 @@ integrationsRouter.post("/clickup/sync", async (req: AuthedRequest, res) => {
 integrationsRouter.get("/status", (_req, res) => {
   res.json({
     gitlab: { configured: Boolean(config.gitlab.url && config.gitlab.token) },
-    clickup: { configured: Boolean(config.clickup.apiToken) },
+    clickup: { configured: Boolean(config.clickup.apiToken), teamIdConfigured: Boolean(config.clickup.teamId) },
   });
 });

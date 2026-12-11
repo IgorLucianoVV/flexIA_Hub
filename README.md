@@ -158,10 +158,21 @@ Detalhes em `ai-service/README.md`. Em resumo:
 ## Integrações
 
 ### ClickUp
-1. Gere um Personal API Token em **ClickUp > Settings > Apps** e preencha `CLICKUP_API_TOKEN`.
-2. Confirme `CLICKUP_TEAM_ID` (o workspace da FlexIA é `3034181`).
-3. Mapeie cliente↔ClickUp em `client_clickup_mappings` (o seed cria mapeamentos por **tag** para os 5 clientes identificados).
-4. Clique em "Sincronizar agora" na página do cliente (ou `POST /api/integrations/clickup/sync`).
+Variáveis (em `backend/.env`, validadas em `backend/src/config.ts`):
+
+| Variável | Obrigatória | Descrição |
+|---|---|---|
+| `CLICKUP_API_TOKEN` | sim, para sincronizar | Personal API Token (**ClickUp > Settings > Apps**). Somente leitura de tasks é usada |
+| `CLICKUP_TEAM_ID` | só p/ mapeamento por `tag` ou `custom_field` | ID do workspace (o da FlexIA é `3034181`). Mapeamento por `list` não precisa |
+| `CLICKUP_TIMEOUT_MS` | não | Timeout por requisição (padrão 30000) |
+| `CLICKUP_MAX_PAGES` | não | Teto de páginas de 100 tasks por mapeamento (padrão 50) |
+| `CLICKUP_MAX_RETRIES` | não | Tentativas extras em 429/5xx/falha de rede, com backoff exponencial e respeito a `Retry-After`/`X-RateLimit-Reset` (padrão 3) |
+
+1. Preencha as variáveis acima.
+2. Mapeie cliente↔ClickUp em `client_clickup_mappings` (o seed cria mapeamentos por **tag** para os 5 clientes identificados).
+3. Clique em "Sincronizar agora" na página do cliente (ou `POST /api/integrations/clickup/sync`).
+
+Comportamento: sem `CLICKUP_API_TOKEN` o sync responde `synced:false` com instruções (não quebra); `GET /api/integrations/status` mostra `configured` e `teamIdConfigured`. Todas as listas são paginadas. Falha em um mapeamento (404, timeout…) entra em `errors` com mensagem clara e não impede os demais; token inválido/sem permissão (401/403) aborta o sync com HTTP 502. O token nunca aparece em respostas ou logs. Os testes (`backend/tests/clickup.test.ts`) usam HTTP mockado e dados fictícios — não acessam o ClickUp.
 
 ### GitLab (aguardando credenciais)
 1. Gere um token com escopo `read_api` + `read_repository` e preencha `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_GROUP`.
@@ -184,7 +195,7 @@ cd frontend   && npm test                 # 21 testes (vitest + Testing Library)
 
 Backend e serviço de IA testam contra um PostgreSQL de verdade, em bancos próprios criados automaticamente com as mesmas migrações de produção — os dados de desenvolvimento nunca são tocados. O CI (`.github/workflows/ci.yml`, GitHub Actions) roda em todo PR e em push na `main`: tipagem e testes do backend, testes do serviço de IA (ambos com `pgvector/pgvector:pg16` como service e `TEST_DATABASE_URL`), e lint, tipagem, testes e build do frontend. Cada job só roda se os arquivos do seu serviço mudaram (o serviço de IA também reage a `backend/migrations/**`); `docker compose build` roda só na `main`. O antigo `.gitlab-ci.yml` foi removido.
 
-O que os testes **não** cobrem: o caminho com `ANTHROPIC_API_KEY` configurada (roteamento e síntese por LLM), as chamadas reais ao ClickUp/GitLab e fluxos de tela de ponta a ponta no navegador (verificados manualmente).
+O que os testes **não** cobrem: o caminho com `ANTHROPIC_API_KEY` configurada (roteamento e síntese por LLM), as chamadas reais ao ClickUp/GitLab (cobertas só com HTTP mockado) e fluxos de tela de ponta a ponta no navegador (verificados manualmente).
 
 ## Observabilidade
 

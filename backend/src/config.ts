@@ -53,6 +53,9 @@ const schema = z.object({
   GITLAB_GROUP: z.string().default(""),
   CLICKUP_API_TOKEN: z.string().default(""),
   CLICKUP_TEAM_ID: z.string().default(""),
+  CLICKUP_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(30_000),
+  CLICKUP_MAX_PAGES: z.coerce.number().int().positive().max(1000).default(50),
+  CLICKUP_MAX_RETRIES: z.coerce.number().int().nonnegative().max(10).default(3),
 });
 
 const PLACEHOLDER_SECRETS = new Set(["troque-por-um-segredo-forte", "dev-secret-inseguro", "changeme"]);
@@ -99,7 +102,13 @@ function load() {
     uploadsDir: path.resolve(env.UPLOADS_DIR || path.join(process.cwd(), "data", "uploads")),
     maxUploadBytes: Math.round(env.MAX_UPLOAD_MB * 1024 * 1024),
     gitlab: { url: env.GITLAB_URL, token: env.GITLAB_TOKEN, group: env.GITLAB_GROUP },
-    clickup: { apiToken: env.CLICKUP_API_TOKEN, teamId: env.CLICKUP_TEAM_ID },
+    clickup: {
+      apiToken: env.CLICKUP_API_TOKEN.trim(),
+      teamId: env.CLICKUP_TEAM_ID.trim(),
+      timeoutMs: env.CLICKUP_TIMEOUT_MS,
+      maxPages: env.CLICKUP_MAX_PAGES,
+      maxRetries: env.CLICKUP_MAX_RETRIES,
+    },
   };
 }
 
