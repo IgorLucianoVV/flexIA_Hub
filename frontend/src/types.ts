@@ -140,6 +140,7 @@ export interface ActivationArtifact {
   due_date?: string | null;
   completed_at?: string | null;
   is_overdue?: boolean;
+  duration_days?: number | null;
 }
 
 export interface ActivationPhase {
@@ -166,6 +167,37 @@ export interface ActivationProject {
   totalArtifacts: number;
   doneArtifacts: number;
   overdueArtifacts?: number;
+}
+
+/** Uma etapa na previsão de término (GET /activation/projects/:id/forecast). */
+export interface ForecastItem {
+  id: string;
+  name: string;
+  status: string;
+  blocked: boolean;
+  blockedBy: { id: string; name: string }[];
+  forecastStart: string | null;
+  forecastEnd: string;
+  dueDate: string | null;
+  /** Dias de atraso da previsão sobre o prazo da etapa (negativo = folga). */
+  slipDays: number | null;
+  critical: boolean;
+}
+
+export interface ProjectForecast {
+  projectId: string;
+  forecastEnd: string | null;
+  targetDate: string | null;
+  /** Dias de atraso da previsão sobre o prazo do projeto (negativo = folga). */
+  slipDays: number | null;
+  criticalPath: { id: string; name: string }[];
+  items: ForecastItem[];
+  blocked: ForecastItem[];
+}
+
+export interface ArtifactDependency {
+  artifactId: string;
+  dependsOnId: string;
 }
 
 export interface ActivationTemplate {
