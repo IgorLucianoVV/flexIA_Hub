@@ -20,7 +20,7 @@ dele?") são reescritas com o contexto anterior antes da busca, e a síntese enx
 """
 import json
 import logging
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, Iterator, List, Optional, TypedDict
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -180,7 +180,13 @@ def synthesize_node(state: AgentState) -> AgentState:
     if not state.get("ai_configured"):
         return {**state, "answer": _fallback_answer(retrieved)}
 
-    context_json = json.dumps(retrieved, ensure_ascii=False, default=str, indent=2)
+    resp = _synthesis_llm().invoke(_synthesis_messages(state))
+    return {**state, "answer": _text_of(resp)}
+
+
+def _synthesis_messages(state: AgentState) -> List[Any]:
+    """Prompt da síntese, compartilhado entre a resposta completa e a em streaming."""
+    context_json = json.dumps(state.get("retrieved", {}), ensure_ascii=False, default=str, indent=2)
     system = (
         "Você é o assistente estratégico do FlexIA Hub, a plataforma interna do squad FlexIA "
         "(chatbots/agentes de IA para clientes). Os dados abaixo vêm de uma busca híbrida "
@@ -201,9 +207,7 @@ def synthesize_node(state: AgentState) -> AgentState:
         messages.append(HumanMessage(content=turn["question"]))
         messages.append(AIMessage(content=turn["answer"]))
     messages.append(HumanMessage(content=state["question"]))
-
-    resp = _synthesis_llm().invoke(messages)
-    return {**state, "answer": _text_of(resp)}
+    return messages
 
 
 def _fallback_answer(retrieved: Dict[str, Any]) -> str:
@@ -269,9 +273,50 @@ def get_graph():
 
 def ask(question: str, history: Optional[List[HistoryTurn]] = None) -> Dict[str, Any]:
     result = get_graph().invoke({"question": question, "history": history or []})
+    return _result_payload(result)
+
+
+def _result_payload(result: AgentState) -> Dict[str, Any]:
     return {
         "answer": result.get("answer", ""),
         "sources_used": result.get("sources", []),
         "citations": result.get("citations", []),
         "ai_configured": result.get("ai_configured", False),
     }
+
+
+def ask_stream(question: str, history: Optional[List[HistoryTurn]] = None) -> Iterator[Dict[str, Any]]:
+    """Versão em streaming de `ask`. Gera eventos `{"event": ..., "data": ...}`:
+
+      meta   -> assim que a busca termina: fontes consultadas, citações e se há IA configurada.
+      token  -> pedaços de texto da resposta, na ordem. Sem ANTHROPIC_API_KEY (busca sem
+                síntese) a resposta inteira sai num único `token`.
+      done   -> payload final idêntico ao do `ask` (answer completa, citations, ...).
+
+    Erros do provedor durante a síntese propagam como exceção — quem consome decide como
+    reportar (o endpoint HTTP converte em evento `error`)."""
+    state: AgentState = {"question": question, "history": history or []}
+    state = route_node(state)
+    state = retrieve_node(state)
+    yield {
+        "event": "meta",
+        "data": {
+            "sources_used": state.get("sources", []),
+            "citations": state.get("citations", []),
+            "ai_configured": state.get("ai_configured", False),
+        },
+    }
+
+    if not state.get("ai_configured"):
+        answer = _fallback_answer(state.get("retrieved", {}))
+        yield {"event": "token", "data": {"text": answer}}
+    else:
+        parts: List[str] = []
+        for chunk in _synthesis_llm().stream(_synthesis_messages(state)):
+            text = _text_of(chunk)
+            if text:
+                parts.append(text)
+                yield {"event": "token", "data": {"text": text}}
+        answer = "".join(parts)
+
+    yield {"event": "done", "data": _result_payload({**state, "answer": answer})}
