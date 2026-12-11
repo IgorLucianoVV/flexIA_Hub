@@ -5,6 +5,8 @@ import { useAuth } from "../AuthContext";
 import type { ForumReply, ForumThread } from "../types";
 import { ROLE_LABELS } from "../types";
 import { formatDateTime as formatDate } from "../lib/format";
+import { ReactionBar } from "../components/forum/ReactionBar";
+import { ForumAttachments } from "../components/forum/ForumAttachments";
 
 export function ForumThreadPage() {
   const { id } = useParams<{ id: string }>();
@@ -28,7 +30,6 @@ export function ForumThreadPage() {
 
   function load() {
     if (!id) return;
-    setLoading(true);
     api.getForumThread(id)
       .then((data) => {
         setThread(data.thread);
@@ -37,7 +38,11 @@ export function ForumThreadPage() {
       .finally(() => setLoading(false));
   }
 
-  useEffect(load, [id]);
+  useEffect(() => {
+    setLoading(true);
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   async function handleReply(e: FormEvent) {
     e.preventDefault();
@@ -177,6 +182,14 @@ export function ForumThreadPage() {
               {thread.updated_at !== thread.created_at && " · editado"}
             </p>
             <p className="text-sm text-gray-700 mt-4 whitespace-pre-wrap">{thread.body}</p>
+            <ForumAttachments
+              threadId={thread.id}
+              replyId={null}
+              attachments={thread.attachments}
+              canManage={canModify(thread.author_id)}
+              onChanged={load}
+            />
+            <ReactionBar threadId={thread.id} replyId={null} counts={thread.reactions} mine={thread.my_reactions} />
           </>
         )}
       </div>
@@ -230,7 +243,17 @@ export function ForumThreadPage() {
                 </div>
               </div>
             ) : (
-              <p className="text-sm text-gray-700 whitespace-pre-wrap">{r.body}</p>
+              <>
+                <p className="text-sm text-gray-700 whitespace-pre-wrap">{r.body}</p>
+                <ForumAttachments
+                  threadId={thread.id}
+                  replyId={r.id}
+                  attachments={r.attachments}
+                  canManage={canModify(r.author_id)}
+                  onChanged={load}
+                />
+                <ReactionBar threadId={thread.id} replyId={r.id} counts={r.reactions} mine={r.my_reactions} />
+              </>
             )}
           </div>
         ))}

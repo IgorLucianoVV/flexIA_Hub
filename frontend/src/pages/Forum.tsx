@@ -131,7 +131,20 @@ export function ForumPage() {
                     {t.author_name} · {ROLE_LABELS[t.author_role]} · {timeAgo(t.created_at)}
                   </p>
                 </div>
-                <div className="text-xs text-gray-400 shrink-0 whitespace-nowrap">{t.reply_count} resposta(s)</div>
+                <div className="text-xs text-gray-400 shrink-0 text-right">
+                  <div className="whitespace-nowrap">{t.reply_count} resposta(s)</div>
+                  {(() => {
+                    const likes = (t.reactions?.curtir ?? 0) + (t.reactions?.util ?? 0);
+                    const files = t.attachment_count ?? 0;
+                    return likes + files > 0 ? (
+                      <div className="mt-0.5 whitespace-nowrap">
+                        {likes > 0 && `${likes} reação(ões)`}
+                        {likes > 0 && files > 0 && " · "}
+                        {files > 0 && `${files} anexo(s)`}
+                      </div>
+                    ) : null;
+                  })()}
+                </div>
               </Link>
             </li>
           ))}

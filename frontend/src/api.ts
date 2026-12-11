@@ -13,7 +13,10 @@ import type {
   ClientDocument,
   ClickupTask,
   DashboardSummary,
+  ForumAttachment,
   ForumCategory,
+  ForumReactionCounts,
+  ForumReactionType,
   ForumReply,
   ForumThread,
   DialogTree,
@@ -249,6 +252,22 @@ export const api = {
   editForumReply: (threadId: string, replyId: string, body: string) =>
     patch<ForumReply>(`/forum/threads/${threadId}/replies/${replyId}`, { body }),
   deleteForumReply: (threadId: string, replyId: string) => del(`/forum/threads/${threadId}/replies/${replyId}`),
+
+  // Fórum: reações e anexos (replyId ausente = o próprio tópico)
+  setForumReaction: (threadId: string, replyId: string | null, type: ForumReactionType, on: boolean) => {
+    const path = `/forum/threads/${threadId}${replyId ? `/replies/${replyId}` : ""}/reactions/${type}`;
+    return request<{ reactions: ForumReactionCounts; myReactions: ForumReactionType[] }>(path, { method: on ? "PUT" : "DELETE" });
+  },
+  uploadForumAttachment: (threadId: string, replyId: string | null, file: File) =>
+    request<ForumAttachment>(`/forum/threads/${threadId}${replyId ? `/replies/${replyId}` : ""}/attachments`, {
+      method: "POST",
+      body: file,
+      headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) },
+    }),
+  getForumAttachmentFile: async (threadId: string, attachmentId: string) =>
+    (await requestRaw(`/forum/threads/${threadId}/attachments/${attachmentId}/file`)).blob(),
+  deleteForumAttachment: (threadId: string, attachmentId: string) =>
+    del(`/forum/threads/${threadId}/attachments/${attachmentId}`),
 
   // Assistente de IA
   askAssistant: (question: string) => post<AssistantResponse>("/assistant/ask", { question }),
