@@ -128,6 +128,11 @@ export interface KnowledgeItem {
   depends_on_count?: number;
   dependents_count?: number;
   attachments_count?: number;
+  /** Uso nos últimos 30 dias (aberturas + downloads + citações do Assistente) e o detalhamento. */
+  usage_30d?: number;
+  views_30d?: number;
+  downloads_30d?: number;
+  assistant_30d?: number;
   scorecard: Scorecard;
 }
 

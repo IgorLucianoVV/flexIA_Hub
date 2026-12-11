@@ -170,7 +170,7 @@ export const api = {
   syncClickup: () => post<any>("/integrations/clickup/sync"),
 
   // Catálogo de Conhecimento
-  getKnowledge: (params?: { type?: string; q?: string; tag?: string; status?: string; limit?: number; offset?: number }) =>
+  getKnowledge: (params?: { type?: string; q?: string; tag?: string; status?: string; sort?: "usage"; limit?: number; offset?: number }) =>
     request<Paginated<KnowledgeItem>>(`/knowledge${toQueryString(params)}`),
   getKnowledgeItem: (id: string) => request<KnowledgeDetail>(`/knowledge/${id}`),
   updateKnowledgeItem: (id: string, data: Record<string, unknown>) => patch<KnowledgeItem>(`/knowledge/${id}`, data),

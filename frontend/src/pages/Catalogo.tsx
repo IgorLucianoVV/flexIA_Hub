@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { KnowledgeItem } from "../types";
 import { Badge } from "../components/Badge";
 import { ScoreBadge } from "../components/ScoreBadge";
+import { UsageBadge } from "../components/UsageBadge";
 import { KNOWLEDGE_STATUS_LABELS, KNOWLEDGE_TYPE_LABELS } from "../lib/format";
 import { IconAlert, IconPaperclip } from "../components/icons";
 
@@ -21,10 +22,11 @@ export function Catalogo() {
   const [typeFilter, setTypeFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [q, setQ] = useState("");
+  const [sortByUsage, setSortByUsage] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const filters = { type: typeFilter || undefined, status: statusFilter || undefined, q: q || undefined };
+  const filters = { type: typeFilter || undefined, status: statusFilter || undefined, q: q || undefined, sort: sortByUsage ? ("usage" as const) : undefined };
 
   function load() {
     setLoading(true);
@@ -42,7 +44,7 @@ export function Catalogo() {
     const t = setTimeout(load, q ? 300 : 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [typeFilter, statusFilter, q]);
+  }, [typeFilter, statusFilter, q, sortByUsage]);
 
   async function loadMore() {
     setLoadingMore(true);
@@ -125,6 +127,13 @@ export function Catalogo() {
             </button>
           ))}
         </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <span className="text-xs text-gray-400" id="ordenacao-label">Ordenar por:</span>
+          <div role="group" aria-labelledby="ordenacao-label" className="flex gap-2">
+            <button onClick={() => setSortByUsage(false)} aria-pressed={!sortByUsage} className={chip(!sortByUsage)}>Mais recentes</button>
+            <button onClick={() => setSortByUsage(true)} aria-pressed={sortByUsage} className={chip(sortByUsage)}>Mais usados (30 dias)</button>
+          </div>
+        </div>
       </div>
 
       {loading ? (
@@ -147,6 +156,7 @@ export function Catalogo() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-medium text-indigo-600">{KNOWLEDGE_TYPE_LABELS[item.type] ?? item.type}</span>
                   <ScoreBadge scorecard={item.scorecard} />
+                  <UsageBadge item={item} />
                   {item.scorecard.stale && (
                     <span className="text-[11px] text-amber-800" title="Sem revisão ou sincronização nos últimos 180 dias">
                       <IconAlert className="inline h-3 w-3 -mt-0.5 mr-1" />
