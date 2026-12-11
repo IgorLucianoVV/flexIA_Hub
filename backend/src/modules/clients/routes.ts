@@ -4,6 +4,7 @@ import { pool } from "../../db";
 import { notFound } from "../../lib/errors";
 import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
+import { softDelete, TRASH_ENTITIES } from "../../lib/softDelete";
 import { escapeLike, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, requireAuth, requireRole } from "../auth/middleware";
 import { recalculateClientHealth } from "./healthScore";
@@ -37,7 +38,7 @@ const createDocumentSchema = z.object({
 });
 
 async function findClientOr404(clientId: string) {
-  const { rows } = await pool.query(`SELECT * FROM clients WHERE id = $1`, [clientId]);
+  const { rows } = await pool.query(`SELECT * FROM clients WHERE id = $1 AND deleted_at IS NULL`, [clientId]);
   if (!rows[0]) throw notFound("Cliente não encontrado");
   return rows[0];
 }
@@ -48,7 +49,7 @@ clientsRouter.get("/", async (req, res) => {
   const query = req.query as Record<string, string | undefined>;
   const pagination = parsePagination(query, 50);
 
-  const conditions: string[] = [];
+  const conditions: string[] = ["c.deleted_at IS NULL"];
   const params: unknown[] = [];
   if (query.q?.trim()) {
     params.push(`%${escapeLike(query.q.trim().toLowerCase())}%`);
@@ -69,7 +70,7 @@ clientsRouter.get("/", async (req, res) => {
     pool.query(
       `SELECT c.*,
         (SELECT COUNT(*) FROM client_alerts a WHERE a.client_id = c.id AND a.resolved = false) AS open_alerts,
-        (SELECT COUNT(*) FROM activation_projects p WHERE p.client_id = c.id) AS activation_projects_count
+        (SELECT COUNT(*) FROM activation_projects p WHERE p.client_id = c.id AND p.deleted_at IS NULL) AS activation_projects_count
        FROM clients c ${where}
        ORDER BY ${orderBy}
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -115,13 +116,13 @@ clientsRouter.get("/:id/360", async (req, res) => {
   await recalculateClientHealth(clientId);
 
   const [clientResult, tasks, tasksCount, documents, alerts, metrics, projects, history] = await Promise.all([
-    pool.query(`SELECT * FROM clients WHERE id = $1`, [clientId]),
+    pool.query(`SELECT * FROM clients WHERE id = $1 AND deleted_at IS NULL`, [clientId]),
     pool.query(
       `SELECT * FROM clickup_task_cache WHERE client_id = $1 ORDER BY due_date ASC NULLS LAST LIMIT $2`,
       [clientId, CLICKUP_TASKS_FIRST_PAGE]
     ),
     pool.query(`SELECT COUNT(*) FROM clickup_task_cache WHERE client_id = $1`, [clientId]),
-    pool.query(`SELECT * FROM client_documents WHERE client_id = $1 ORDER BY updated_at DESC`, [clientId]),
+    pool.query(`SELECT * FROM client_documents WHERE client_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC`, [clientId]),
     pool.query(
       `SELECT * FROM client_alerts WHERE client_id = $1 ORDER BY resolved ASC, created_at DESC LIMIT 50`,
       [clientId]
@@ -138,7 +139,7 @@ clientsRouter.get("/:id/360", async (req, res) => {
         (SELECT COUNT(*) FROM activation_artifacts art
            JOIN activation_phases ph ON ph.id = art.phase_id
            WHERE ph.project_id = p.id AND art.status = 'concluido') AS done_artifacts
-       FROM activation_projects p WHERE p.client_id = $1 ORDER BY p.created_at DESC`,
+       FROM activation_projects p WHERE p.client_id = $1 AND p.deleted_at IS NULL ORDER BY p.created_at DESC`,
       [clientId]
     ),
     pool.query(
@@ -170,6 +171,7 @@ clientsRouter.get("/:id/360", async (req, res) => {
 // GET /api/clients/:id/clickup-tasks?limit=&offset= - paginação da lista de tasks (usado pelo "carregar mais")
 clientsRouter.get("/:id/clickup-tasks", async (req, res) => {
   const clientId = param(req.params.id);
+  await findClientOr404(clientId);
   const pagination = parsePagination(req.query as Record<string, string | undefined>, CLICKUP_TASKS_FIRST_PAGE);
 
   const countResult = await pool.query(`SELECT COUNT(*) FROM clickup_task_cache WHERE client_id = $1`, [clientId]);
@@ -250,4 +252,40 @@ clientsRouter.post("/:id/documents", requireRole(...CLIENT_EDITORS), async (req:
     metadata: { documentId: rows[0].id },
   });
   res.status(201).json(rows[0]);
+});
+
+// DELETE /api/clients/:id - apaga o cliente de forma recuperável (lixeira, ver ADR-001).
+// Projetos de ativação e documentos do cliente vão junto e voltam junto na restauração.
+clientsRouter.delete("/:id", requireRole("admin", "analista_ativacao"), async (req: AuthedRequest, res) => {
+  const clientId = param(req.params.id);
+  const removed = await softDelete(TRASH_ENTITIES.cliente, clientId, req.user!.id);
+  if (!removed) throw notFound("Cliente não encontrado");
+  await publish({
+    type: "client.deleted",
+    actor: actorOf(req),
+    entityType: "client",
+    entityId: clientId,
+    summary: `Apagou o cliente ${removed.title} (recuperável pela lixeira)`,
+    metadata: { name: removed.title },
+  });
+  res.status(204).send();
+});
+
+// DELETE /api/clients/:id/documents/:documentId - apaga um documento do cliente (lixeira)
+clientsRouter.delete("/:id/documents/:documentId", requireRole(...CLIENT_EDITORS), async (req: AuthedRequest, res) => {
+  const clientId = param(req.params.id);
+  const client = await findClientOr404(clientId);
+  const documentId = param(req.params.documentId);
+  const owned = await pool.query(`SELECT 1 FROM client_documents WHERE id = $1 AND client_id = $2`, [documentId, clientId]);
+  const removed = owned.rows[0] ? await softDelete(TRASH_ENTITIES.documento, documentId, req.user!.id) : null;
+  if (!removed) throw notFound("Documento não encontrado");
+  await publish({
+    type: "client.document.deleted",
+    actor: actorOf(req),
+    entityType: "client",
+    entityId: clientId,
+    summary: `Apagou o documento "${removed.title}" do cliente ${client.name} (recuperável pela lixeira)`,
+    metadata: { documentId, title: removed.title },
+  });
+  res.status(204).send();
 });

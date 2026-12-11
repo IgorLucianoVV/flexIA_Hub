@@ -32,7 +32,7 @@ export async function syncClickupTasksForAllClients() {
   });
 
   const { rows: mappings } = await pool.query(
-    `SELECT m.*, c.name AS client_name FROM client_clickup_mappings m JOIN clients c ON c.id = m.client_id`
+    `SELECT m.*, c.name AS client_name FROM client_clickup_mappings m JOIN clients c ON c.id = m.client_id WHERE c.deleted_at IS NULL`
   );
 
   let totalSynced = 0;

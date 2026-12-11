@@ -26,7 +26,7 @@ depois da implementação. O desenho das soluções está em `ARQUITETURA.md`.
 | — | Error Boundary no React | ✅ |
 | — | `schema.prisma` órfão | ✅ Removido |
 | — | Tokens em `localStorage` | ⏳ Mantido (custo documentado em `ARQUITETURA.md`) |
-| — | Soft delete | ⏳ Não feito; a auditoria registra o que foi apagado |
+| — | Soft delete | ✅ Seis entidades com lixeira e restauração (admin); ver `docs/ADR-001-soft-delete.md`. Purga definitiva ainda não existe |
 | — | Cache de dados no frontend | ⏳ Não feito |
 
 ## Produto

@@ -4,6 +4,7 @@ import { pool } from "../../db";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import { publish } from "../../lib/events";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
+import { softDelete, TRASH_ENTITIES } from "../../lib/softDelete";
 import { escapeLike, id, optionalId, optionalText, param, parse, text } from "../../lib/validate";
 import { actorOf, AuthedRequest, requireAuth, requireRole } from "../auth/middleware";
 import { syncGitlabCatalog } from "../integrations/gitlab/client";
@@ -58,7 +59,7 @@ const withScorecard = <T extends Parameters<typeof computeScorecard>[0]>(item: T
 });
 
 async function findItemOr404(itemId: string) {
-  const { rows } = await pool.query(`SELECT * FROM knowledge_items WHERE id = $1`, [itemId]);
+  const { rows } = await pool.query(`SELECT * FROM knowledge_items WHERE id = $1 AND deleted_at IS NULL`, [itemId]);
   if (!rows[0]) throw notFound("Item não encontrado");
   return rows[0];
 }
@@ -68,7 +69,7 @@ knowledgeRouter.get("/", async (req, res) => {
   const query = req.query as Record<string, string | undefined>;
   const pagination = parsePagination(query);
 
-  const conditions: string[] = [];
+  const conditions: string[] = ["k.deleted_at IS NULL"];
   const params: unknown[] = [];
   const add = (value: unknown, clause: (placeholder: string) => string) => {
     params.push(value);
@@ -94,10 +95,12 @@ knowledgeRouter.get("/", async (req, res) => {
   const [items, total] = await Promise.all([
     pool.query(
       `SELECT k.*, c.name AS client_name,
-          (SELECT COUNT(*) FROM knowledge_relations r WHERE r.from_id = k.id)::int AS depends_on_count,
-          (SELECT COUNT(*) FROM knowledge_relations r WHERE r.to_id = k.id)::int AS dependents_count,
+          (SELECT COUNT(*) FROM knowledge_relations r JOIN knowledge_items o ON o.id = r.to_id AND o.deleted_at IS NULL
+            WHERE r.from_id = k.id)::int AS depends_on_count,
+          (SELECT COUNT(*) FROM knowledge_relations r JOIN knowledge_items o ON o.id = r.from_id AND o.deleted_at IS NULL
+            WHERE r.to_id = k.id)::int AS dependents_count,
           (SELECT COUNT(*) FROM knowledge_attachments a WHERE a.item_id = k.id)::int AS attachments_count
-       FROM knowledge_items k LEFT JOIN clients c ON c.id = k.client_id
+       FROM knowledge_items k LEFT JOIN clients c ON c.id = k.client_id AND c.deleted_at IS NULL
        ${where}
        ORDER BY k.updated_at DESC, k.name ASC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -111,7 +114,7 @@ knowledgeRouter.get("/", async (req, res) => {
 
 // GET /api/knowledge/governance — retrato da governança do catálogo inteiro (para o painel)
 knowledgeRouter.get("/governance", async (_req, res) => {
-  const { rows } = await pool.query(`SELECT * FROM knowledge_items`);
+  const { rows } = await pool.query(`SELECT * FROM knowledge_items WHERE deleted_at IS NULL`);
   const scored = rows.map(withScorecard);
   const byLevel = { ouro: 0, prata: 0, bronze: 0, inicial: 0 };
   for (const item of scored) byLevel[item.scorecard.level]++;
@@ -157,9 +160,9 @@ knowledgeRouter.get("/:id", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT k.*, c.name AS client_name, rb.name AS replaced_by_name
        FROM knowledge_items k
-       LEFT JOIN clients c ON c.id = k.client_id
-       LEFT JOIN knowledge_items rb ON rb.id = k.replaced_by_id
-      WHERE k.id = $1`,
+       LEFT JOIN clients c ON c.id = k.client_id AND c.deleted_at IS NULL
+       LEFT JOIN knowledge_items rb ON rb.id = k.replaced_by_id AND rb.deleted_at IS NULL
+      WHERE k.id = $1 AND k.deleted_at IS NULL`,
     [itemId]
   );
   if (!rows[0]) throw notFound("Item não encontrado");
@@ -168,18 +171,18 @@ knowledgeRouter.get("/:id", async (req, res) => {
     pool.query(
       `SELECT r.id AS relation_id, k.id, k.name, k.type, k.status
          FROM knowledge_relations r JOIN knowledge_items k ON k.id = r.to_id
-        WHERE r.from_id = $1 ORDER BY k.name`,
+        WHERE r.from_id = $1 AND k.deleted_at IS NULL ORDER BY k.name`,
       [itemId]
     ),
     pool.query(
       `SELECT r.id AS relation_id, k.id, k.name, k.type, k.status
          FROM knowledge_relations r JOIN knowledge_items k ON k.id = r.from_id
-        WHERE r.to_id = $1 ORDER BY k.name`,
+        WHERE r.to_id = $1 AND k.deleted_at IS NULL ORDER BY k.name`,
       [itemId]
     ),
     pool.query(
-      `SELECT t.id, t.title, t.created_at, (SELECT COUNT(*) FROM forum_replies r WHERE r.thread_id = t.id)::int AS reply_count
-         FROM forum_threads t WHERE t.knowledge_item_id = $1 ORDER BY t.created_at DESC LIMIT 10`,
+      `SELECT t.id, t.title, t.created_at, (SELECT COUNT(*) FROM forum_replies r WHERE r.thread_id = t.id AND r.deleted_at IS NULL)::int AS reply_count
+         FROM forum_threads t WHERE t.knowledge_item_id = $1 AND t.deleted_at IS NULL ORDER BY t.created_at DESC LIMIT 10`,
       [itemId]
     ),
     pool.query(`SELECT kind, COUNT(*)::int AS count FROM knowledge_attachments WHERE item_id = $1 GROUP BY kind`, [itemId]),
@@ -253,7 +256,11 @@ knowledgeRouter.patch("/:id", requireRole(...CATALOG_EDITORS), async (req: Authe
 
   const becameDeprecated = body.status === "deprecado" && current.status !== "deprecado";
   if (becameDeprecated) {
-    const dependents = await pool.query(`SELECT COUNT(*) FROM knowledge_relations WHERE to_id = $1`, [itemId]);
+    const dependents = await pool.query(
+      `SELECT COUNT(*) FROM knowledge_relations r JOIN knowledge_items o ON o.id = r.from_id AND o.deleted_at IS NULL
+        WHERE r.to_id = $1`,
+      [itemId]
+    );
     await publish({
       type: "knowledge.item.deprecated",
       actor: actorOf(req),
@@ -280,7 +287,7 @@ knowledgeRouter.patch("/:id", requireRole(...CATALOG_EDITORS), async (req: Authe
 knowledgeRouter.post("/:id/review", requireRole(...CATALOG_EDITORS), async (req: AuthedRequest, res) => {
   const itemId = param(req.params.id);
   const { rows } = await pool.query(
-    `UPDATE knowledge_items SET last_reviewed_at = now(), updated_at = now() WHERE id = $1 RETURNING *`,
+    `UPDATE knowledge_items SET last_reviewed_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING *`,
     [itemId]
   );
   if (!rows[0]) throw notFound("Item não encontrado");
@@ -338,6 +345,7 @@ knowledgeRouter.post("/:id/relations", requireRole(...CATALOG_EDITORS), async (r
 // DELETE /api/knowledge/:id/relations/:relationId
 knowledgeRouter.delete("/:id/relations/:relationId", requireRole(...CATALOG_EDITORS), async (req: AuthedRequest, res) => {
   const itemId = param(req.params.id);
+  await findItemOr404(itemId);
   const { rows } = await pool.query(
     `DELETE FROM knowledge_relations WHERE id = $1 AND (from_id = $2 OR to_id = $2) RETURNING *`,
     [param(req.params.relationId), itemId]
@@ -350,6 +358,23 @@ knowledgeRouter.delete("/:id/relations/:relationId", requireRole(...CATALOG_EDIT
     entityId: rows[0].from_id,
     summary: "Removeu uma dependência entre itens do catálogo",
     metadata: { fromId: rows[0].from_id, toId: rows[0].to_id },
+  });
+  res.status(204).send();
+});
+
+// DELETE /api/knowledge/:id — apaga o item de forma recuperável (lixeira, ver ADR-001).
+// Anexos e dependências ficam intactos e voltam junto na restauração.
+knowledgeRouter.delete("/:id", requireRole(...CATALOG_EDITORS), async (req: AuthedRequest, res) => {
+  const itemId = param(req.params.id);
+  const removed = await softDelete(TRASH_ENTITIES.catalogo, itemId, req.user!.id);
+  if (!removed) throw notFound("Item não encontrado");
+  await publish({
+    type: "knowledge.item.deleted",
+    actor: actorOf(req),
+    entityType: "knowledge_item",
+    entityId: itemId,
+    summary: `Apagou "${removed.title}" do catálogo (recuperável pela lixeira)`,
+    metadata: { name: removed.title },
   });
   res.status(204).send();
 });

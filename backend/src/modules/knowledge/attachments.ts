@@ -69,7 +69,7 @@ const SUMMARY_COLUMNS = `a.id, a.item_id, a.kind, a.title, a.url, a.file_name, a
 const itemIdOf = (req: express.Request) => param((req.params as Record<string, string>).id);
 
 async function findItemOr404(itemId: string) {
-  const { rows } = await pool.query(`SELECT id, name FROM knowledge_items WHERE id = $1`, [itemId]);
+  const { rows } = await pool.query(`SELECT id, name FROM knowledge_items WHERE id = $1 AND deleted_at IS NULL`, [itemId]);
   if (!rows[0]) throw notFound("Item não encontrado");
   return rows[0] as { id: string; name: string };
 }

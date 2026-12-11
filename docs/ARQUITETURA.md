@@ -87,4 +87,5 @@ Grafo LangGraph de três nós: `route` (um modelo rápido escolhe as categorias)
 | Tokens em `localStorage` | Sessão entre abas, implementação simples | Exposição a XSS; mitigada por token curto e refresh revogável |
 | Embeddings locais (LSA) | Zero credencial, zero rede | Qualidade semântica inferior à de um modelo neural |
 | Arquivos anexados em disco local (volume) | Simples, sem serviço novo | Uma réplica só do backend escreve no volume; para várias réplicas, trocar `lib/storage.ts` por S3/MinIO |
+| Soft delete (`deleted_at`) em 6 tabelas | Exclusão recuperável e auditada, sem tabelas-sombra | Toda consulta nova precisa lembrar do filtro `deleted_at IS NULL`; a lixeira cresce até haver purga (ADR-001) |
 | Um PostgreSQL para tudo | Uma coisa só para operar e fazer backup | Em escala muito maior, busca e vetores podem pedir serviços dedicados |

@@ -83,7 +83,7 @@ export async function recalculateClientHealth(clientId: string): Promise<HealthR
   const [clientResult, tasksResult, projectsResult, manualAlertsResult] = await Promise.all([
     pool.query(`SELECT name, health_score FROM clients WHERE id = $1`, [clientId]),
     pool.query(`SELECT status, due_date FROM clickup_task_cache WHERE client_id = $1`, [clientId]),
-    pool.query(`SELECT name, status, target_date FROM activation_projects WHERE client_id = $1`, [clientId]),
+    pool.query(`SELECT name, status, target_date FROM activation_projects WHERE client_id = $1 AND deleted_at IS NULL`, [clientId]),
     // Só entram no cálculo os alertas que uma pessoa abriu manualmente — os automáticos
     // não podem "puxar" o próprio score que os gerou.
     pool.query(
@@ -253,7 +253,7 @@ export async function recalculateClientHealth(clientId: string): Promise<HealthR
 }
 
 export async function recalculateAllClientsHealth(): Promise<HealthRecalcResult[]> {
-  const { rows } = await pool.query(`SELECT id FROM clients`);
+  const { rows } = await pool.query(`SELECT id FROM clients WHERE deleted_at IS NULL`);
   const results: HealthRecalcResult[] = [];
   for (const row of rows) {
     results.push(await recalculateClientHealth(row.id));
