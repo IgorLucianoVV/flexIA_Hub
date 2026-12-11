@@ -1,3 +1,5 @@
+import { ForumMarkdown } from "../components/ForumMarkdown";
+import { MarkdownEditor } from "../components/MarkdownEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
@@ -158,12 +160,7 @@ export function ForumThreadPage() {
               onChange={(e) => setThreadDraft({ ...threadDraft, title: e.target.value })}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
-            <textarea
-              rows={4}
-              value={threadDraft.body}
-              onChange={(e) => setThreadDraft({ ...threadDraft, body: e.target.value })}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            <MarkdownEditor label="Mensagem do tópico" rows={4} value={threadDraft.body} onChange={(v) => setThreadDraft({ ...threadDraft, body: v })} />
             <div className="flex justify-end gap-2">
               <button onClick={() => setEditingThread(false)} className="px-3 py-1.5 text-sm rounded-lg text-gray-600 hover:bg-gray-50">Cancelar</button>
               <button onClick={saveThreadEdit} className="px-3 py-1.5 text-sm rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700">Salvar</button>
@@ -176,7 +173,7 @@ export function ForumThreadPage() {
               {thread.author_name} · {ROLE_LABELS[thread.author_role]} · {formatDate(thread.created_at)}
               {thread.updated_at !== thread.created_at && " · editado"}
             </p>
-            <p className="text-sm text-gray-700 mt-4 whitespace-pre-wrap">{thread.body}</p>
+            <div className="text-sm mt-4"><ForumMarkdown content={thread.body} /></div>
           </>
         )}
       </div>
@@ -218,19 +215,14 @@ export function ForumThreadPage() {
             </div>
             {editingReplyId === r.id ? (
               <div className="space-y-2">
-                <textarea
-                  rows={3}
-                  value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+                <MarkdownEditor label="Editar resposta" rows={3} value={replyDraft} onChange={setReplyDraft} />
                 <div className="flex justify-end gap-2">
                   <button onClick={() => setEditingReplyId(null)} className="px-3 py-1.5 text-sm rounded-lg text-gray-600 hover:bg-gray-50">Cancelar</button>
                   <button onClick={() => saveReplyEdit(r.id)} className="px-3 py-1.5 text-sm rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700">Salvar</button>
                 </div>
               </div>
             ) : (
-              <p className="text-sm text-gray-700 whitespace-pre-wrap">{r.body}</p>
+              <div className="text-sm"><ForumMarkdown content={r.body} /></div>
             )}
           </div>
         ))}
@@ -238,14 +230,8 @@ export function ForumThreadPage() {
 
       {user ? (
         <form onSubmit={handleReply} className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
-          <label className="text-xs font-medium text-gray-600">Responder</label>
-          <textarea
-            rows={3}
-            value={replyBody}
-            onChange={(e) => setReplyBody(e.target.value)}
-            placeholder="Escreva sua resposta…"
-            className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
+          <p className="text-xs font-medium text-gray-600">Responder</p>
+          <MarkdownEditor label="Responder" rows={3} value={replyBody} onChange={setReplyBody} placeholder="Escreva sua resposta…" />
           {error && <p className="text-xs text-rose-600">{error}</p>}
           <div className="flex justify-end">
             <button

@@ -1,3 +1,4 @@
+import { MarkdownEditor } from "../components/MarkdownEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
@@ -233,14 +234,8 @@ function NewThreadModal({
             />
           </div>
           <div>
-            <label className="text-xs font-medium text-gray-600">Mensagem</label>
-            <textarea
-              required
-              rows={4}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            <p className="text-xs font-medium text-gray-600 mb-1">Mensagem</p>
+            <MarkdownEditor label="Mensagem" required rows={4} value={body} onChange={setBody} />
           </div>
           <div>
             <label className="text-xs font-medium text-gray-600">Categoria</label>
