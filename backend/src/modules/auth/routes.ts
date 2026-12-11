@@ -9,6 +9,8 @@ import { publish } from "../../lib/events";
 import { logger } from "../../lib/logger";
 import { loginLimiter, passwordResetLimiter, registerLimiter } from "../../lib/rateLimit";
 import { parse, text } from "../../lib/validate";
+import { emailEnabled, enqueueEmail } from "../email/queue";
+import { buildLink, passwordResetEmail } from "../email/templates";
 import { AuthedRequest, requireAuth } from "./middleware";
 import { endAllSessions, endSession, rotateSession, startSession } from "./tokens";
 
@@ -129,7 +131,7 @@ authRouter.post("/logout", async (req, res) => {
 authRouter.post("/forgot-password", passwordResetLimiter, async (req, res) => {
   const body = parse(forgotSchema, req.body);
 
-  const { rows } = await pool.query(`SELECT id FROM users WHERE email = $1 AND is_active = true`, [body.email]);
+  const { rows } = await pool.query(`SELECT id, name, email FROM users WHERE email = $1 AND is_active = true`, [body.email]);
   const userRow = rows[0];
 
   // Resposta genérica mesmo se o email não existir, pra não vazar quais emails têm conta.
@@ -146,10 +148,23 @@ authRouter.post("/forgot-password", passwordResetLimiter, async (req, res) => {
     expiresAt,
   ]);
 
+  // Com provedor de email configurado, o token só sai por email — nunca na resposta,
+  // mesmo que EXPOSE_RESET_TOKEN esteja ligado.
+  if (emailEnabled()) {
+    const link = buildLink(config.appBaseUrl, "/redefinir-senha", { token });
+    await enqueueEmail(
+      userRow.email,
+      "password_reset",
+      passwordResetEmail({ name: userRow.name, link, ttlMinutes: RESET_TOKEN_TTL_MINUTES })
+    );
+    logger.info({ userId: userRow.id }, "Redefinição de senha solicitada; email enfileirado");
+    return res.json(genericResponse);
+  }
+
   if (!config.exposeResetToken) {
     logger.warn(
       { userId: userRow.id },
-      "Redefinição de senha solicitada, mas não há provedor de email configurado e EXPOSE_RESET_TOKEN está desligado — o token não foi entregue."
+      "Redefinição de senha solicitada, mas não há provedor de email (EMAIL_PROVIDER) e EXPOSE_RESET_TOKEN está desligado — o token não foi entregue."
     );
     return res.json(genericResponse);
   }

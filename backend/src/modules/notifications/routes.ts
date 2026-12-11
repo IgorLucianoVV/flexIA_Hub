@@ -4,9 +4,11 @@ import { notFound } from "../../lib/errors";
 import { parsePagination, paginatedResponse } from "../../lib/pagination";
 import { param } from "../../lib/validate";
 import { AuthedRequest, requireAuth } from "../auth/middleware";
+import { preferencesRouter } from "../email/preferences";
 
 export const notificationsRouter = Router();
 notificationsRouter.use(requireAuth);
+notificationsRouter.use("/preferences", preferencesRouter);
 
 // GET /api/notifications?unread=1&limit=&offset= — notificações do usuário logado
 notificationsRouter.get("/", async (req: AuthedRequest, res) => {

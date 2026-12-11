@@ -38,6 +38,14 @@ const schema = z.object({
   // Isso só é tolerável fora de produção; em produção o padrão é não expor.
   EXPOSE_RESET_TOKEN: booleanFromEnv,
 
+  // Email: "none" (padrão, sem envio), "log" (escreve no log — dev) ou "memory" (testes).
+  // Um provedor real se registra em modules/email/provider.ts e é escolhido aqui.
+  EMAIL_PROVIDER: z.string().default("none"),
+  EMAIL_FROM: z.string().default("FlexIA Hub <nao-responda@flexia.local>"),
+  // Endereço público do frontend, usado nos links dos emails (ex.: https://hub.flexia.com.br).
+  APP_BASE_URL: z.string().default(""),
+  EMAIL_WORKER_INTERVAL_MS: z.coerce.number().int().positive().default(15000),
+
   AI_SERVICE_URL: z.string().default("http://localhost:8000"),
   // Segredo compartilhado backend ↔ ai-service. Vazio = sem autenticação entre serviços (dev).
   AI_SERVICE_TOKEN: z.string().default(""),
@@ -79,6 +87,14 @@ function load() {
     );
   }
 
+  const emailProvider = env.EMAIL_PROVIDER.trim().toLowerCase() || "none";
+  if (emailProvider !== "none" && isProduction && !env.APP_BASE_URL) {
+    throw new Error("APP_BASE_URL é obrigatória em produção quando EMAIL_PROVIDER está configurado (os links dos emails dependem dela).");
+  }
+  if (env.APP_BASE_URL && !/^https?:\/\//.test(env.APP_BASE_URL)) {
+    throw new Error("APP_BASE_URL precisa começar com http:// ou https://");
+  }
+
   return {
     env: env.NODE_ENV,
     isProduction,
@@ -93,6 +109,10 @@ function load() {
     rateLimitEnabled: env.RATE_LIMIT_ENABLED ?? !isTest,
     trustProxy: env.TRUST_PROXY ?? false,
     exposeResetToken: env.EXPOSE_RESET_TOKEN ?? !isProduction,
+    emailProvider,
+    emailFrom: env.EMAIL_FROM,
+    appBaseUrl: (env.APP_BASE_URL || "http://localhost:5173").replace(/\/$/, ""),
+    emailWorkerIntervalMs: env.EMAIL_WORKER_INTERVAL_MS,
     aiServiceUrl: env.AI_SERVICE_URL.replace(/\/$/, ""),
     aiServiceToken: env.AI_SERVICE_TOKEN,
     reindexDebounceMs: env.REINDEX_DEBOUNCE_MS,

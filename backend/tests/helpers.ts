@@ -10,7 +10,7 @@ import { pool } from "../src/db";
 export async function resetDb() {
   await pool.query(`
     TRUNCATE TABLE
-      notifications, audit_log, assistant_interactions, refresh_tokens,
+      notifications, email_outbox, user_notification_preferences, audit_log, assistant_interactions, refresh_tokens,
       password_resets, forum_replies, forum_threads, forum_categories,
       client_health_history, client_metrics, client_alerts, client_documents, clickup_task_cache,
       client_clickup_mappings, activation_artifacts, activation_phases,
